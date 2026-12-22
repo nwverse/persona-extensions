@@ -433,13 +433,9 @@ func (e *engine) answerEntries(ctx context.Context, env entriesEnvelope) (entrie
 	if env.ContractVersion != 0 && env.ContractVersion != 2 {
 		return out, invalid("Unsupported memory.entries contract version.")
 	}
-	// The trusted host's main-space engine grant rides the private v2 envelope
-	// (contract_version + the configured dataset). A mismatched dataset is an
-	// out-of-scope read and must never downgrade to the broader legacy path.
-	// Plain v1 frames stay on the strict 0.1.3 project-only boundary because
-	// their wire shape cannot distinguish an authorized main-space scene from
-	// any other caller; the host only sends the v2 envelope after negotiation.
 	v2 := env.ContractVersion == 2
+	// The private v2 engine grant carries the configured dataset. A mismatch is
+	// an out-of-scope read and must never downgrade to the broader path.
 	if v2 && env.DatasetID != e.cfg.DatasetID {
 		return out, errDenied
 	}
@@ -459,23 +455,27 @@ func (e *engine) answerEntries(ctx context.Context, env entriesEnvelope) (entrie
 		return out, invalid("Invalid memory space.")
 	}
 	query := strings.TrimSpace(p.Query)
-	if !v2 {
-		// Preserve the published v1 contract exactly: a query and at least
-		// one explicit project are required, and only the fact layer is served.
-		// v1 carries no main-space grant, so global/main is never implied.
-		if len(p.Projects) == 0 || query == "" || (len(p.Layers) > 0 && !slices.Contains(p.Layers, "fact")) {
-			return out, nil
-		}
-	} else if query == "" {
-		// An empty query is a full-pool refresh shape. Never project it as a
-		// broad semantic page; fail closed without a provider call.
+	// A semantic entries page always needs a query. The host's unfiltered pool
+	// refresh sends no query and stays empty; it must not become a broad
+	// semantic page.
+	if query == "" {
+		return out, nil
+	}
+	// The host builds every scene from the authenticated conversation space
+	// and only narrows it. A query addressed to the main space (empty or
+	// "main") is an authorized main-space read in either contract shape: the
+	// private v2 envelope or the published v1 scene frame that carries the
+	// host's bound main-space grant. Other privacy spaces stay on the explicit
+	// project boundary and never reach global/main: they open a different bank
+	// partition and the candidate scope check denies the global coordinate.
+	mainSpaceGranted := spaceID == "main"
+	// The adapter projects facts only; an explicit non-fact layer cannot be
+	// answered from these records.
+	if len(p.Layers) > 0 && !slices.Contains(p.Layers, "fact") {
 		return out, nil
 	}
 	a := access{partition: partition{OwnerID: e.cfg.OwnerID, SpaceID: spaceID, DatasetID: e.cfg.DatasetID}, Visibility: []string{"shared_with_workers"}}
-	// Only an authorized v2 main-space read may merge the global/main pool.
-	// Other spaces keep the project-only boundary: global/main is never
-	// widened into them.
-	if v2 && spaceID == "main" {
+	if mainSpaceGranted {
 		a.Scopes = append(a.Scopes, scope{Kind: "global", ID: "main"})
 	}
 	seenProjects := map[string]bool{}

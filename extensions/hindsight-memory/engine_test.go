@@ -615,15 +615,21 @@ func TestHindsightEntriesAuthorizationBoundaries(t *testing.T) {
 	retainComplete(t, e, fixtureGlobalRetain("rule-main", "GLOBAL-RULE-77", "shared_with_workers"))
 	retainComplete(t, e, fixtureRetain("default", "proj-source", "atlas", "PROJECT-ATLAS-1", 1))
 
-	// Legacy v1 without a project keeps the 0.1.3 contract: no global/main recall.
+	// An authorized main-space v1 scene frame (query, empty space) recalls the
+	// global/main pool even without the v2 envelope: the host derives the space
+	// from the authenticated conversation and only narrows it.
 	v1, err := e.answerEntries(context.Background(), entriesEnvelope{MemoryEntriesParams: wire.MemoryEntriesParams{Contribution: "memory", Limit: 50, Query: "gate"}})
-	if err != nil || len(v1.Entries) != 0 {
-		t.Fatalf("v1 empty-project must stay empty: %+v %v", v1, err)
+	if err != nil || len(v1.Entries) != 1 || v1.Entries[0].Text != "GLOBAL-RULE-77" {
+		t.Fatalf("v1 authorized main-space query must recall global/main: %+v %v", v1, err)
 	}
-	// v1 with a project still works and never implies global/main.
+	// A v1 main-space frame with a bound project merges global/main + project.
 	v1p, err := e.answerEntries(context.Background(), entriesEnvelope{MemoryEntriesParams: wire.MemoryEntriesParams{Contribution: "memory", Limit: 50, Projects: []string{"atlas"}, Query: "gate"}})
-	if err != nil || len(v1p.Entries) != 1 || v1p.Entries[0].Text != "PROJECT-ATLAS-1" {
-		t.Fatalf("v1 project read changed: %+v %v", v1p, err)
+	if err != nil || len(v1p.Entries) != 2 {
+		t.Fatalf("v1 main+project merge changed: %+v %v", v1p, err)
+	}
+	// The unfiltered pool refresh (no query) stays empty on every contract.
+	if noQ, err := e.answerEntries(context.Background(), entriesEnvelope{MemoryEntriesParams: wire.MemoryEntriesParams{Contribution: "memory", Limit: 50, Projects: []string{"atlas"}}}); err != nil || len(noQ.Entries) != 0 {
+		t.Fatalf("query-less pool refresh must stay empty: %+v %v", noQ, err)
 	}
 
 	// A v2 envelope for another dataset is an authorization failure.
@@ -637,6 +643,11 @@ func TestHindsightEntriesAuthorizationBoundaries(t *testing.T) {
 	otherSpace := entriesV2Params("team-a", nil, "gate")
 	if out, err := e.answerEntries(context.Background(), otherSpace); err != nil || len(out.Entries) != 0 {
 		t.Fatalf("global/main leaked into non-main space: %+v %v", out, err)
+	}
+	// The same boundary holds for a plain v1 frame addressed to another space.
+	v1Other := entriesEnvelope{MemoryEntriesParams: wire.MemoryEntriesParams{Contribution: "memory", Limit: 50, Space: "team-a", Query: "gate"}}
+	if out, err := e.answerEntries(context.Background(), v1Other); err != nil || len(out.Entries) != 0 {
+		t.Fatalf("global/main leaked into v1 non-main space: %+v %v", out, err)
 	}
 
 	// Missing query fails closed without a broad semantic page.
@@ -674,5 +685,24 @@ func TestHindsightEntriesV2RPCEnvelope(t *testing.T) {
 	}
 	if out.ContractVersion != 2 || out.DatasetID != "default" || len(out.Entries) != 1 || out.Entries[0].Text != "RPC-GLOBAL-42" {
 		t.Fatalf("v2 RPC answer: %+v", out)
+	}
+}
+
+func TestHindsightEntriesV1MainSceneRPC(t *testing.T) {
+	_, e := newFake(t)
+	h := exttest.StartWith(t, manifest, exttest.Serve(t, program(e.client.http)), func(p *wire.InitializeParams) {
+		p.Config, _ = json.Marshal(e.cfg)
+		p.Extension.DataDir = e.dir
+	})
+	retainComplete(t, e, fixtureGlobalRetain("rule-v1-scene", "V1-SCENE-MAIN-7", "shared_with_workers"))
+	var out wire.MemoryEntriesResult
+	// The host's legacy scene path sends the authenticated main-space query
+	// without contract_version; the extension must still answer global/main.
+	params := map[string]any{"contribution": "memory", "limit": 50, "query": "gate", "space": ""}
+	if err := h.Call("memory.entries", params, &out); err != nil {
+		t.Fatalf("v1 main scene RPC: %v", err)
+	}
+	if len(out.Entries) != 1 || out.Entries[0].Text != "V1-SCENE-MAIN-7" || out.Entries[0].OriginSpace != "" {
+		t.Fatalf("v1 main scene answer: %+v", out)
 	}
 }
