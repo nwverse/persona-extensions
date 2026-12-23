@@ -513,15 +513,43 @@ func formatRecordingBodyStateCursor(state string, bodyBytes int, updated time.Ti
 	return fmt.Sprintf("%s%s:%d", RecordingBodyStateCursorPrefix, state, bodyBytes)
 }
 
-func formatRecordingSkipCursor(reason string, updated time.Time) string {
+func recordingSkipReason(reason string) string {
 	reason = strings.ToLower(strings.TrimSpace(reason))
 	if reason == "" {
-		reason = "skipped"
+		return "skipped"
 	}
-	if !updated.IsZero() {
-		return fmt.Sprintf("%s%s:%d", RecordingSkipCursorPrefix, reason, updated.UTC().Unix())
+	return reason
+}
+
+func formatRecordingSkipCursor(reason string, updated time.Time) string {
+	if updated.IsZero() {
+		return ""
 	}
-	return ""
+	return fmt.Sprintf("%s%s:%d", RecordingSkipCursorPrefix, recordingSkipReason(reason), updated.UTC().Unix())
+}
+
+// formatRecordingNonContentCursor keeps every deterministic non-content outcome in the synthetic
+// skip namespace, even when the listing has no Updated timestamp. A content signature must never
+// be reused as the cursor for an empty, private, missing, or triage-skipped recording: doing so
+// could make a later body arrival look unchanged.
+func formatRecordingNonContentCursor(reason string, updated time.Time) string {
+	if cur := formatRecordingSkipCursor(reason, updated); cur != "" {
+		return cur
+	}
+	return fmt.Sprintf("%s%s:0", RecordingSkipCursorPrefix, recordingSkipReason(reason))
+}
+
+// recordingContentSigUnchanged reports whether prev is the exact content signature currently
+// reported by the KB. Synthetic skip/body-state cursors never qualify. An empty current signature
+// fails open so recordings without version markers are still read and digested.
+func recordingContentSigUnchanged(prevRev, currRev string) bool {
+	prevRev = strings.TrimSpace(prevRev)
+	currRev = strings.TrimSpace(currRev)
+	if prevRev == "" || currRev == "" || prevRev != currRev {
+		return false
+	}
+	return !strings.HasPrefix(prevRev, RecordingSkipCursorPrefix) &&
+		!strings.HasPrefix(prevRev, RecordingBodyStateCursorPrefix)
 }
 
 func recordingBodyStateCursorUnchanged(prevRev string, updated time.Time) bool {
@@ -1385,7 +1413,7 @@ func (c *Curator) recordingUnitWithResolutions(ctx context.Context, e wire.KBEnt
 	}
 	d, err := c.src(ctx).Get(ctx, "recordings", e.ID)
 	if errors.Is(err, kbsrc.ErrNotFound) {
-		addRes("not_found", formatRecordingSkipCursor("not_found", e.Updated))
+		addRes("not_found", formatRecordingNonContentCursor("not_found", e.Updated))
 		return Unit{}, false, nil
 	}
 	if err != nil {
@@ -1393,10 +1421,7 @@ func (c *Curator) recordingUnitWithResolutions(ctx context.Context, e wire.KBEnt
 		return Unit{}, false, err
 	}
 	if isPrivateMeta(d.Meta) {
-		skipCur := formatRecordingSkipCursor("private", e.Updated)
-		if skipCur == "" {
-			skipCur, _ = RecordingVersionSig(d)
-		}
+		skipCur := formatRecordingNonContentCursor("private", e.Updated)
 		addRes("private", skipCur)
 		return Unit{}, false, nil
 	}
@@ -1435,24 +1460,26 @@ func (c *Curator) recordingUnitWithResolutions(ctx context.Context, e wire.KBEnt
 		// preserving DirtyRecordings and cursors for retry.
 		if strings.TrimSpace(meta.BodyState) == "" {
 			if (prevRev != "" && currRev != "" && prevRev == currRev) || recordingSkipCursorUnchanged(prevRev, e.Updated) {
-				emptyCur := formatRecordingSkipCursor("empty", e.Updated)
-				if emptyCur == "" {
-					emptyCur = currRev
-				}
+				emptyCur := formatRecordingNonContentCursor("empty", e.Updated)
 				addRes("empty", emptyCur)
 			}
 		}
 		return Unit{}, false, nil
 	}
 	if len(rendered) == 0 {
-		emptyCur := formatRecordingSkipCursor("empty", e.Updated)
-		if emptyCur == "" {
-			emptyCur = currRev
-		}
+		emptyCur := formatRecordingNonContentCursor("empty", e.Updated)
 		addRes("empty", emptyCur)
 		return Unit{}, false, nil
 	}
 	c.clearBodyStateSkip("recordings/" + e.ID)
+	// A metadata-only change can dirty a recording whose content signature did not move. The body
+	// is known to be present here and the previous cursor is that same content signature, so no
+	// extraction or upgrade pass is needed. Returning no Unit also keeps prior entries out of the
+	// recording-upgrade retirement path. Skip/body-state cursors and empty signatures fail open.
+	if resolutions != nil && dirty && recordingContentSigUnchanged(prevRev, currRev) {
+		addRes("unchanged", "")
+		return Unit{}, false, nil
+	}
 	if currRev == "" {
 		currRev = "content:" + hash(strings.Join(rendered, "\n"))[:12]
 		if !forceInclude && !dirty && prevRev != "" && prevRev == currRev {
