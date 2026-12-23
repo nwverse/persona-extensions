@@ -335,7 +335,7 @@ func seedUnchangedRecordingEntry(t *testing.T, st *store.Store, id string) strin
 			Quote:          "Synthetic previous quote",
 		}},
 	}
-	old.ID = entry.EntryID(old.Facet, old.Grain, old.Text, old.Person)
+	old.ID = EntryID(old.Facet, old.Grain, old.Text, old.Person)
 	st.S.Entries[old.ID] = old
 	return old.ID
 }
