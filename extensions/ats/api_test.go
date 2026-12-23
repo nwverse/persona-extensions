@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -814,17 +815,20 @@ func TestGateAsksBeforeQueueingAndRefusesTheRest(t *testing.T) {
 		t.Fatal(err)
 	}
 	var gate struct {
-		Command string   `json:"command"`
-		Script  string   `json:"script"`
-		Env     []string `json:"env"`
-		BaseEnv string   `json:"base_env"`
-		Secret  []string `json:"secret"`
-		Rules   []struct{ Method, Path, Action string }
+		Command   string   `json:"command"`
+		Script    string   `json:"script"`
+		Env       []string `json:"env"`
+		BaseEnv   string   `json:"base_env"`
+		SocketEnv string   `json:"socket_env"`
+		Secret    []string `json:"secret"`
+		Rules     []struct{ Method, Path, Action string }
 	}
 	if err := json.Unmarshal(raw, &gate); err != nil {
 		t.Fatal(err)
 	}
-	if gate.Command != "ats" || gate.BaseEnv != "ATS_BASE" || !slices.Equal(gate.Secret, []string{"ATS_TOKEN"}) {
+	if gate.Command != "ats" || gate.BaseEnv != "ATS_BASE" || gate.SocketEnv != "ATS_SOCKET" ||
+		!slices.Equal(gate.Secret, []string{"ATS_TOKEN"}) ||
+		!slices.Equal(gate.Env, []string{"ATS_BASE", "ATS_SOCKET", "ATS_TOKEN"}) {
 		t.Fatalf("gate: %+v", gate)
 	}
 	if info, err := os.Stat("skills/" + gate.Script); err != nil || info.Mode()&0o111 == 0 {
@@ -846,8 +850,11 @@ func TestGateAsksBeforeQueueingAndRefusesTheRest(t *testing.T) {
 		t.Fatal("queueing a task does not ask the user")
 	}
 
-	// The credentials the gate asks the program for name exactly the gate's variables.
+	// The credentials the gate asks the program for stay within gate.Env: relayed Unix socket when running
+	// under `ext.Main` (leaving ATS_BASE empty so nodes inject their own proxy URL and remote machines use
+	// `gate.relay`), or ATS_BASE when only a hub URL is configured.
 	a := newTestApp(t)
+	a.socket = ""
 	if _, err := a.assistant(t.Context(), "credentials", nil); err == nil {
 		t.Fatal("credentials were given before the hub gave a token")
 	}
@@ -857,11 +864,77 @@ func TestGateAsksBeforeQueueingAndRefusesTheRest(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := out.(map[string]any)["env"].(map[string]string)
-	if env["ATS_BASE"] != "http://127.0.0.1:1/api/v1/extensions/ats" || env["ATS_TOKEN"] != "test-token" || len(env) != len(gate.Env) {
-		t.Fatalf("credentials: %v", env)
+	if env["ATS_BASE"] != "http://127.0.0.1:1/api/v1/extensions/ats" || env["ATS_TOKEN"] != "test-token" || len(env) != 2 {
+		t.Fatalf("credentials without socket: %v", env)
+	}
+	for k := range env {
+		if !slices.Contains(gate.Env, k) {
+			t.Fatalf("credential %q missing from gate.Env %v", k, gate.Env)
+		}
+	}
+	a.socket = "/tmp/ats-http.sock"
+	out, err = a.assistant(t.Context(), "credentials", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env = out.(map[string]any)["env"].(map[string]string)
+	if env["ATS_SOCKET"] != "/tmp/ats-http.sock" || env["ATS_TOKEN"] != "test-token" || env["ATS_BASE"] != "" || len(env) != 2 {
+		t.Fatalf("credentials with socket: %v", env)
+	}
+	for k := range env {
+		if !slices.Contains(gate.Env, k) {
+			t.Fatalf("credential %q missing from gate.Env %v", k, gate.Env)
+		}
 	}
 	if _, err := a.assistant(t.Context(), "anything", nil); err == nil {
 		t.Fatal("an unknown assistant method was answered")
+	}
+}
+
+func TestGateScriptUsesBaseOrUnixSocketFallback(t *testing.T) {
+	var gotAuth, gotMethod, gotPath string
+	mux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotMethod = r.Method
+		gotPath = r.URL.RequestURI()
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	})
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	cmd := exec.Command("bash", "skills/ats-todo/scripts/api.sh", "GET", "/tasks")
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "ATS_BASE=" + srv.URL}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("api.sh with ATS_BASE failed: %v\n%s", err, out)
+	}
+	if gotMethod != "GET" || gotPath != "/tasks" || gotAuth != "" {
+		t.Fatalf("base call got method=%q path=%q auth=%q", gotMethod, gotPath, gotAuth)
+	}
+
+	sockDir, err := os.MkdirTemp("/tmp", "ats-sock-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sock := filepath.Join(sockDir, "ats.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	us := &http.Server{Handler: mux}
+	defer us.Close()
+	go func() { _ = us.Serve(ln) }()
+
+	cmd = exec.Command("bash", "skills/ats-todo/scripts/api.sh", "GET", "/tasks?limit=1")
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "ATS_SOCKET=" + sock, "ATS_TOKEN=secret-tok"}
+	out, err = cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("api.sh with ATS_SOCKET failed: %v\n%s", err, out)
+	}
+	if gotMethod != "GET" || gotPath != "/tasks?limit=1" || gotAuth != "Bearer secret-tok" {
+		t.Fatalf("socket call got method=%q path=%q auth=%q", gotMethod, gotPath, gotAuth)
 	}
 }
 

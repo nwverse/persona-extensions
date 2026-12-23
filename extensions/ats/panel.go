@@ -186,6 +186,7 @@ type atsApp struct {
 	hub     *ext.Hub
 	uiSink  badgeSink
 	hubURL  string
+	socket  string
 	token   string
 	nowFunc func() time.Time
 	// api and nodes are set by tests; init makes the real ones.
@@ -237,7 +238,13 @@ func (a *atsApp) syncUI() {
 }
 
 func newATSApp(q *Queue) *atsApp {
-	return &atsApp{id: "ats", cfg: defaultExtConfig(), queue: q, nowFunc: func() time.Time { return time.Now().UTC() }}
+	return &atsApp{
+		id:      "ats",
+		cfg:     defaultExtConfig(),
+		queue:   q,
+		socket:  strings.TrimSpace(ext.Env().Socket),
+		nowFunc: func() time.Time { return time.Now().UTC() },
+	}
 }
 
 func (a *atsApp) now() time.Time { return a.nowFunc() }
@@ -281,6 +288,9 @@ func (a *atsApp) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[stri
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.cfg, a.hub, a.hubURL, a.token = c, hub, strings.TrimRight(in.Hub.URL, "/"), in.Hub.Token
+	if a.socket == "" {
+		a.socket = strings.TrimSpace(ext.Env().Socket)
+	}
 	if hub != nil {
 		a.uiSink = hub
 	}
@@ -353,13 +363,22 @@ func (a *atsApp) assistant(ctx context.Context, method string, params json.RawMe
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.hubURL == "" || a.token == "" {
-		return nil, errors.New("the hub gave no API address or token (permissions.hub not granted)")
+	sock := strings.TrimSpace(a.socket)
+	if sock == "" {
+		sock = strings.TrimSpace(ext.Env().Socket)
 	}
-	return map[string]any{"env": map[string]string{
-		"ATS_BASE":  a.hubURL + "/api/v1/extensions/" + a.id,
+	if a.token == "" || (sock == "" && a.hubURL == "") {
+		return nil, errors.New("the hub gave no API address, socket, or token (permissions.hub not granted)")
+	}
+	env := map[string]string{
 		"ATS_TOKEN": a.token,
-	}}, nil
+	}
+	if sock != "" {
+		env["ATS_SOCKET"] = sock
+	} else {
+		env["ATS_BASE"] = a.hubURL + "/api/v1/extensions/" + a.id
+	}
+	return map[string]any{"env": env}, nil
 }
 
 // nodeEvent takes what the program on a computer sends: the result of an acceptance command.

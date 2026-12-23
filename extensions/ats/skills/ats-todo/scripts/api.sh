@@ -9,6 +9,8 @@ fi
 method=$1
 path=$2
 shift 2
+
+curl_args=(-sS -X "$method")
 if [ $# -ge 1 ]; then
   if [[ $1 == @* ]]; then
     body_file=${1#@}
@@ -16,8 +18,22 @@ if [ $# -ge 1 ]; then
       echo "ats: body file does not exist or is not readable: $body_file" >&2
       exit 1
     fi
-    exec curl -sS -X "$method" "${ATS_BASE:?}$path" -H 'Content-Type: application/json' --data-binary "@$body_file"
+    curl_args+=(-H 'Content-Type: application/json' --data-binary "@$body_file")
+  else
+    curl_args+=(-H 'Content-Type: application/json' --data-raw "$1")
   fi
-  exec curl -sS -X "$method" "${ATS_BASE:?}$path" -H 'Content-Type: application/json' --data-raw "$1"
 fi
-exec curl -sS -X "$method" "${ATS_BASE:?}$path"
+
+if [ -n "${ATS_BASE:-}" ]; then
+  exec curl "${curl_args[@]}" "${ATS_BASE}$path"
+fi
+if [ -n "${ATS_SOCKET:-}" ]; then
+  if [ -n "${ATS_TOKEN:-}" ]; then
+    printf 'header = "Authorization: Bearer %s"\n' "$ATS_TOKEN" |
+      curl "${curl_args[@]}" --unix-socket "$ATS_SOCKET" -K - "http://ats$path"
+    exit $?
+  fi
+  exec curl "${curl_args[@]}" --unix-socket "$ATS_SOCKET" "http://ats$path"
+fi
+echo "ats: ATS_BASE or ATS_SOCKET is not set" >&2
+exit 1
