@@ -874,10 +874,11 @@ class Connector:
         if not scoped:
             return False
         for r in scoped:
-            for p in r.prefixes:
-                for source in sources:
-                    if match_trusted_prefix(source, p) is not None:
-                        return True
+            if not r.require_mention or mentioned:
+                for p in r.prefixes:
+                    for source in sources:
+                        if match_trusted_prefix(source, p) is not None:
+                            return True
             if mentioned and self.mention and r.allow_mention:
                 return True
         return False
@@ -962,6 +963,8 @@ class Connector:
 
         best = None  # (len(prefix), has_route, -scope_rank, request, trigger, route, scope)
         for r in matched_rules:
+            if r.require_mention and not mentioned:
+                continue
             for p in r.prefixes:
                 for source in sources:
                     task = match_trusted_prefix(source, p)

@@ -18,8 +18,8 @@ Use Feishu as yourself through [LarkAgentX](https://github.com/cv-cat/LarkAgentX
 - **In-app Feishu document reader & `larkx_read_doc` (0.7.0).**
   - Declares `contributes.api` (`prefix: "lark"`, `features: ["lark_docs"]`) and `contributes.messaging` (`documents` capability + `links` for `/docx/`, `/docs/`, `/doc/`, `/wiki/`), serving `GET /api/v1/lark/raw/documents/read` (`format=json` ProseMirror tree and `format=markdown`), `GET /api/v1/lark/raw/documents/media/<token>`, `GET /api/v1/messaging/larkx/documents`, and `GET /api/v1/messaging/larkx/media/doc/<token>` over the existing Feishu web session cookies so Persona apps open Feishu documents natively with inline images and copy/export permission flags.
   - Adds the read-only `larkx_read_doc` assistant tool to read Feishu `docx`, `wiki` (pointing to docx or legacy doc), and legacy `docs` bodies as clean Markdown with outline and permission flags.
-- **Scoped trusted sender rules (`agent_trusted_rules`, 0.8.0).**
-  - Adds structured `agent_trusted_rules` (up to 64 rules, default empty) so authorized non-owner senders can trigger the full `/agent` assistant by exact `chat`, all `dm`, all `group`, or `all` chats with per-rule `prefixes` (default `/agent`) and opt-in `allow_mention` (default `false`), while keeping `guest_dm_*` fallback intact for non-matching DMs. See [Trusted sender rules](#trusted-sender-rules-080).
+- **Scoped trusted sender rules (`agent_trusted_rules`, 0.8.0; `require_mention`, 0.9.0).**
+  - Adds structured `agent_trusted_rules` (up to 64 rules, default empty) so authorized non-owner senders can trigger the full `/agent` assistant by exact `chat`, all `dm`, all `group`, or `all` chats with per-rule `prefixes` (default `/agent`), opt-in `allow_mention` (default `false`), and opt-in `require_mention` (default `false`, requiring both a structured `@me` mention and an allowed prefix such as `@owner /agent task`), while keeping `guest_dm_*` fallback intact for non-matching DMs. See [Trusted sender rules](#trusted-sender-rules-080).
 
 ## Persona Messages
 
@@ -163,7 +163,8 @@ Each rule is a flat object in the Persona configuration form (all subfields are 
 | `scope` | Yes | `chat` (single conversation matching `chat_id`), `dm` (all 1:1 direct chats with this sender), `group` (all group and topic chats with this sender), or `all` (all direct and group chats). |
 | `chat_id` | Only when `scope` is `chat` | Exact chat ID from `larkx_chats` (same ID scheme as `guest_dm_allowed_chats`). Must stay empty for `dm`, `group`, or `all`. |
 | `prefixes` | No | Optional delimited string of one or more allowed trigger prefixes separated by `,`, `;`, spaces, or newlines (empty defaults to `/agent`). Each prefix must be 2–100 characters without whitespace, control characters, colons, leading `@`, reserved commands (`/stop`, `/停止`, `/停`, `/help`, `/new`, `/main`, `/status`), or AI reply-suffix conflicts. Prefixes ending in a letter or digit require whitespace, a colon, or end-of-message after them; symbol-ending prefixes such as `>>` may precede the text directly. |
-| `allow_mention` | No | Boolean, defaults to `false` so routine `@me` mentions in group or global scopes do not accidentally trigger the full assistant. Set to `true` to also allow real structured `@me` mentions (`@all` and plain text never count; still gated by `agent_mention`). Even with `allow_mention: false`, a message combining a structured `@me` with an allowed prefix (such as `@owner /agent task`) still triggers by prefix. |
+| `allow_mention` | No | Boolean, defaults to `false` so routine `@me` mentions in group or global scopes do not accidentally trigger the full assistant. Set to `true` to also allow real structured `@me` mentions alone (`@all` and plain text never count; still gated by `agent_mention`). Mutually exclusive with `require_mention`. Even with `allow_mention: false`, a message combining a structured `@me` with an allowed prefix (such as `@owner /agent task`) still triggers by prefix. |
+| `require_mention` | No | Boolean, defaults to `false` (since 0.9.0). Set to `true` to require that prefix triggers on this rule also carry a real structured `@me` mention (`@all` and plain text never count), such as `@owner /agent task`. Plain `/agent task` without `@me` and plain `@owner question` without an allowed prefix both fail to trigger the full assistant (plain `@owner question` in DMs continues to fall back to `guest_dm_*` when enabled). Mutually exclusive with `allow_mention`; remains active even if `agent_mention` is off. |
 
 Example (synthetic placeholders only):
 
@@ -175,7 +176,7 @@ Example (synthetic placeholders only):
       "scope": "chat",
       "chat_id": "c_project_group",
       "prefixes": "/agent, >>",
-      "allow_mention": false
+      "require_mention": true
     },
     {
       "sender_id": "u_trusted_1",

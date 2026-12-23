@@ -66,16 +66,20 @@ class TrustedRuleValidationTest(unittest.TestCase):
         rules = normalize_agent_trusted_rules([
             {"sender_id": TRUSTED, "scope": "chat", "chat_id": GROUP_CHAT},
             {"sender_id": TRUSTED, "scope": "dm", "prefixes": "/agent, >>; !ai\n/ask", "allow_mention": True},
-            {"sender_id": TRUSTED_2, "scope": "group", "prefixes": "/ops，/helpme；>>"},
-            {"sender_id": TRUSTED_2, "scope": "all", "prefixes": ["/agent", ">>"], "allow_mention": False},
+            {"sender_id": TRUSTED_2, "scope": "group", "prefixes": "/ops，/helpme；>>", "require_mention": True},
+            {"sender_id": TRUSTED_2, "scope": "all", "prefixes": ["/agent", ">>"], "allow_mention": False, "require_mention": None},
         ])
         self.assertEqual(len(rules), 4)
         self.assertEqual(rules[0].prefixes, (DEFAULT_TRUSTED_PREFIX,))
         self.assertFalse(rules[0].allow_mention)
+        self.assertFalse(rules[0].require_mention)
         self.assertEqual(rules[1].prefixes, ("/agent", ">>", "!ai", "/ask"))
         self.assertTrue(rules[1].allow_mention)
+        self.assertFalse(rules[1].require_mention)
         self.assertEqual(rules[2].prefixes, ("/ops", "/helpme", ">>"))
+        self.assertTrue(rules[2].require_mention)
         self.assertEqual(rules[3].prefixes, ("/agent", ">>"))
+        self.assertFalse(rules[3].require_mention)
 
     def test_invalid_rule_shapes_and_fields_are_rejected(self):
         bad_cases = [
@@ -95,6 +99,11 @@ class TrustedRuleValidationTest(unittest.TestCase):
             [{"sender_id": TRUSTED, "scope": "all", "chat_id": GROUP_CHAT}],
             [{"sender_id": TRUSTED, "scope": "dm", "allow_mention": "true"}],
             [{"sender_id": TRUSTED, "scope": "dm", "allow_mention": 1}],
+            [{"sender_id": TRUSTED, "scope": "dm", "require_mention": "true"}],
+            [{"sender_id": TRUSTED, "scope": "dm", "require_mention": 1}],
+            [{"sender_id": TRUSTED, "scope": "all", "allow_mention": True, "require_mention": True}],
+            [{"sender_id": TRUSTED, "scope": "all", "prefixes": "/agent", "require_mention": True},
+             {"sender_id": TRUSTED, "scope": "all", "require_mention": True}],
             [{"sender_id": TRUSTED, "scope": "dm", "prefixes": 42}],
             [{"sender_id": TRUSTED, "scope": "dm", "prefixes": "a"}],
             [{"sender_id": TRUSTED, "scope": "dm", "prefixes": "@agent"}],
@@ -590,6 +599,155 @@ class TrustedAgentRuntimeTest(unittest.TestCase):
         self.assertNotIn("不是账号本人发出的消息", got["forward"])
         res = self.c.channel_send({"ref": "ref_owner", "text": "ok", "kind": "answer", "reply_to": "m_owner"})
         self.assertIn("message_id", res)
+
+    def test_require_mention_requires_both_structured_at_me_and_prefix(self):
+        self.set_rules([{"sender_id": TRUSTED, "scope": "all", "prefixes": "/agent, >>", "require_mention": True}])
+
+        # 1. Plain /agent without @me does not trigger.
+        self.send_live(message("m_rm_plain_prefix", GROUP_CHAT, 1, sender=TRUSTED, kind="group", text="/agent check status"))
+        self.nothing_handed()
+
+        # 2. Structured @me without an allowed prefix does not trigger full agent.
+        m_mention_only = with_mentions(
+            message("m_rm_mention_only", GROUP_CHAT, 2, sender=TRUSTED, kind="group", text=OWNER_LABEL + " check status"),
+            (ME, OWNER_LABEL),
+        )
+        self.send_live(m_mention_only)
+        self.nothing_handed()
+
+        # 3. Literal @Owner + /agent (no structured mention) does not trigger.
+        self.send_live(message("m_rm_literal", GROUP_CHAT, 3, sender=TRUSTED, kind="group", text=OWNER_LABEL + " /agent check status"))
+        self.nothing_handed()
+
+        # 4. @all + /agent does not count as @me.
+        m_at_all = with_mentions(
+            message("m_rm_all", GROUP_CHAT, 4, sender=TRUSTED, kind="group", text="@all /agent check status"),
+            ("all", "@all"),
+        )
+        self.send_live(m_at_all)
+        self.nothing_handed()
+
+        # 5. Structured @other + /agent (not mentioning owner) does not trigger.
+        m_other = with_mentions(
+            message("m_rm_other", GROUP_CHAT, 5, sender=TRUSTED, kind="group", text=OTHER_LABEL + " /agent check status"),
+            (OTHER, OTHER_LABEL),
+        )
+        self.send_live(m_other)
+        self.nothing_handed()
+
+        # 6. Structured @me + /agent triggers full agent and channel.send authorizes the reply.
+        m_both = with_mentions(
+            message("m_rm_both", GROUP_CHAT, 6, sender=TRUSTED, kind="group", text=OWNER_LABEL + " /agent check status"),
+            (ME, OWNER_LABEL),
+        )
+        self.send_live(m_both)
+        got = self.handed()
+        self.assertEqual(got["text"], "check status")
+        self.assertIn("不是账号本人发出的消息", got["forward"])
+        res = self.c.channel_send({"ref": "ref_rm_ok", "text": "done", "kind": "answer", "reply_to": "m_rm_both"})
+        self.assertIn("message_id", res)
+
+        # Untriggered plain /agent cannot be answered via channel.send.
+        with self.assertRaises(RpcError) as exc:
+            self.c.channel_send({"ref": "ref_rm_bad", "text": "nope", "kind": "answer", "reply_to": "m_rm_plain_prefix"})
+        self.assertEqual(exc.exception.code, "cannot_send")
+
+        # 7. Structured @me + bare /agent triggers with empty prompt placeholder.
+        m_bare = with_mentions(
+            message("m_rm_bare", GROUP_CHAT, 7, sender=TRUSTED, kind="group", text=OWNER_LABEL + " /agent"),
+            (ME, OWNER_LABEL),
+        )
+        self.send_live(m_bare)
+        self.assertEqual(self.handed()["text"], AGENT_EMPTY % "/agent")
+
+        # 8. Structured @me + symbol prefix (>>) triggers.
+        m_sym = with_mentions(
+            message("m_rm_sym", GROUP_CHAT, 8, sender=TRUSTED, kind="group", text=OWNER_LABEL + " >>summarize"),
+            (ME, OWNER_LABEL),
+        )
+        self.send_live(m_sym)
+        self.assertEqual(self.handed()["text"], "summarize")
+
+        # 9. Prefix before structured @me also triggers because both structured @me and prefix are present.
+        m_rev = with_mentions(
+            message("m_rm_rev", GROUP_CHAT, 9, sender=TRUSTED, kind="group", text="/agent " + OWNER_LABEL + " check logs"),
+            (ME, OWNER_LABEL),
+        )
+        self.send_live(m_rev)
+        self.assertIn("check logs", self.handed()["text"])
+
+        # 10. Disabling global agent_mention still keeps require_mention prefix triggering active.
+        self.c.mention = False
+        m_no_mention_toggle = with_mentions(
+            message("m_rm_toggle", GROUP_CHAT, 10, sender=TRUSTED, kind="group", text=OWNER_LABEL + " /agent still works"),
+            (ME, OWNER_LABEL),
+        )
+        self.send_live(m_no_mention_toggle)
+        self.assertEqual(self.handed()["text"], "still works")
+        self.hub.received.clear()
+        self.send_live(message("m_rm_toggle_plain", GROUP_CHAT, 11, sender=TRUSTED, kind="group", text="/agent blocked"))
+        self.nothing_handed()
+
+    def test_require_mention_skips_chat_info_lookup_and_preserves_union_and_guest_fallback(self):
+        # Scoped group rule with require_mention=True must NOT query backend.chat_info on plain /agent.
+        lookups = []
+        orig_chat_info = self.backend.chat_info
+
+        def spy_chat_info(cid):
+            lookups.append(cid)
+            return orig_chat_info(cid)
+
+        self.backend.chat_info = spy_chat_info
+        self.set_rules([{"sender_id": TRUSTED, "scope": "group", "prefixes": "/agent", "require_mention": True}])
+        m_unknown = message("m_rm_nolookup", "c_rm_unknown_group", 1, sender=TRUSTED, kind="", text="/agent no mention")
+        m_unknown["chat_kind_unknown"] = True
+        self.assertIsNone(self.c._resolve_trusted_agent_request(m_unknown, ME))
+        self.assertEqual(lookups, [])
+
+        # Union: dm allows plain /agent, group requires @me + /agent.
+        self.set_rules([
+            {"sender_id": TRUSTED, "scope": "dm", "prefixes": "/agent"},
+            {"sender_id": TRUSTED, "scope": "group", "prefixes": "/agent", "require_mention": True},
+        ])
+        self.send_live(message("m_rm_union_dm", DM_CHAT, 2, sender=TRUSTED, kind="dm", text="/agent dm plain ok"))
+        self.assertEqual(self.handed()["text"], "dm plain ok")
+        self.hub.received.clear()
+        self.send_live(message("m_rm_union_grp_no", GROUP_CHAT, 3, sender=TRUSTED, kind="group", text="/agent grp plain no"))
+        self.nothing_handed()
+        m_grp_ok = with_mentions(
+            message("m_rm_union_grp_ok", GROUP_CHAT, 4, sender=TRUSTED, kind="group", text=OWNER_LABEL + " /agent grp both ok"),
+            (ME, OWNER_LABEL),
+        )
+        self.send_live(m_grp_ok)
+        self.assertEqual(self.handed()["text"], "grp both ok")
+
+        # Plain @me in DM under require_mention=True falls back cleanly to guest_dm_* when enabled.
+        self.c.guest_dm_enabled = True
+        self.c.guest_dm_allowed_senders = frozenset((TRUSTED,))
+        self.set_rules([{"sender_id": TRUSTED, "scope": "all", "prefixes": "/agent", "require_mention": True}])
+        self.hub.received.clear()
+        m_dm_mention = with_mentions(
+            message("m_rm_dm_guest", DM_CHAT, 5, sender=TRUSTED, kind="dm", text=OWNER_LABEL + " hello"),
+            (ME, OWNER_LABEL),
+        )
+        self.send_live(m_dm_mention)
+        got_guest = self.handed()
+        self.assertEqual(got_guest["id"], "m_rm_dm_guest")
+        self.assertIs(got_guest["owner"], False)
+        self.assertEqual(got_guest["guest"]["trigger"], "mention")
+        self.assertIsNone(self.store.trusted_request("m_rm_dm_guest"))
+
+        # @me + /agent in DM matches require_mention=True and takes full /agent path.
+        self.hub.received.clear()
+        m_dm_both = with_mentions(
+            message("m_rm_dm_full", DM_CHAT, 6, sender=TRUSTED, kind="dm", text=OWNER_LABEL + " /agent full task"),
+            (ME, OWNER_LABEL),
+        )
+        self.send_live(m_dm_both)
+        got_full = self.handed()
+        self.assertEqual(got_full["text"], "full task")
+        self.assertNotIn("guest", got_full)
+        self.assertIsNotNone(self.store.trusted_request("m_rm_dm_full"))
 
 
 if __name__ == "__main__":

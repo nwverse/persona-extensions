@@ -151,7 +151,7 @@ class ManifestTest(unittest.TestCase):
         self.assertNotIn("default", item)
         self.assertEqual(item["required"], ["sender_id", "scope"])
         props = item["properties"]
-        self.assertEqual(set(props), {"sender_id", "scope", "chat_id", "prefixes", "allow_mention"})
+        self.assertEqual(set(props), {"sender_id", "scope", "chat_id", "prefixes", "allow_mention", "require_mention"})
         for sub_name, sub_field in props.items():
             with self.subTest(subfield=sub_name):
                 self.assertIn(sub_field["type"], ("string", "boolean", "integer", "number"))
@@ -164,6 +164,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(props["prefixes"]["type"], "string")
         self.assertEqual(props["prefixes"]["maxLength"], 500)
         self.assertEqual(props["allow_mention"]["type"], "boolean")
+        self.assertEqual(props["require_mention"]["type"], "boolean")
         import sys
         scripts_dir = Path(__file__).resolve().parents[3] / "scripts"
         if str(scripts_dir) not in sys.path:
