@@ -1330,6 +1330,8 @@ type DerivationOptions struct {
 	Mode            string
 	MaxPositions    int
 	WallClockBudget time.Duration
+	// Held, when set, is how long the pass has been held back for a busy host; not counted against the budget.
+	Held            func() time.Duration
 	PrivateKeywords []string
 	Gate            *history.ModelGate
 	MemoryGuard     *history.MemoryGuard
@@ -1666,6 +1668,10 @@ func RunDailyDerivationUnlocked(
 		return rep, err
 	}
 
+	held := opts.Held
+	if held == nil {
+		held = func() time.Duration { return 0 }
+	}
 	wallBudget := opts.WallClockBudget
 	if wallBudget < 0 {
 		wallBudget = 0
@@ -1743,7 +1749,7 @@ func RunDailyDerivationUnlocked(
 				return true, "memory_rss"
 			}
 		}
-		if wallBudget > 0 && nowFn().Sub(start) >= wallBudget {
+		if wallBudget > 0 && max(nowFn().Sub(start)-held(), 0) >= wallBudget {
 			return true, "wall_clock_budget"
 		}
 		return false, ""

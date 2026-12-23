@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/hubapi"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/pressure"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/relay"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/sources"
 )
@@ -168,6 +169,10 @@ func gather(ctx context.Context, o Options, day string, sd *side) (*gathered, er
 				continue
 			}
 			delete(sd.ReadRefusals, ref)
+			// A safe point of a governed daily pass (the store's lock is already let go here); a no-op otherwise.
+			if err := pressure.Step(ctx); err != nil {
+				return nil, err
+			}
 			q := hubapi.ItemsQuery{Fold: true}
 			if c, ok := sd.Read[ref]; ok && c.Day < day {
 				q.After = max(0, c.Seq-contextSeqs) // read on from the last day, with some words before for context

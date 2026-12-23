@@ -410,6 +410,7 @@ func (c *Curator) runDailyStanceV2PostPassUnlocked(
 		return
 	}
 	start := c.now()
+	held := heldSince(ctx)
 	rep, err := c.runDailyStanceV2PassUnlocked(ctx, day, dir, mode, units, c.Model, rt, cfg)
 	if err != nil {
 		c.logf("daily %s stance_v2 pass error (mode=%s): %v", day, mode, err)
@@ -425,7 +426,7 @@ func (c *Curator) runDailyStanceV2PostPassUnlocked(
 	retFrames, retRulers := c.reconcileAnalogyLifecycleUnlocked(day, dir, mode)
 
 	if mode != StanceV2Off && !rep.Yielded && ctx.Err() == nil {
-		remBudget := c.dailyStanceV2WallClockBudget() - c.now().Sub(start)
+		remBudget := c.dailyStanceV2WallClockBudget() - max(c.now().Sub(start)-held(), 0)
 		if remBudget > 0 {
 			anRep, anErr := c.runDailyAnalogyPassUnlocked(ctx, day, dir, mode, c.Model, rt, cfg, remBudget)
 			if anErr != nil {
@@ -513,6 +514,7 @@ func (c *Curator) runDailyAnalogyPassUnlocked(
 		Mode:            mode,
 		MaxPositions:    analogy.DefaultMaxPositionsPerPass,
 		WallClockBudget: remainingBudget,
+		Held:            heldSince(ctx),
 		PrivateKeywords: cfg.PrivateKeywords,
 		Gate:            gate,
 		MemoryGuard:     memGuard,
@@ -558,6 +560,7 @@ func (c *Curator) runDailyStanceV2PassUnlocked(
 		DryRun:          false,
 		MaxUnits:        maxUnits,
 		WallClockBudget: wallBudget,
+		Held:            heldSince(ctx),
 		PrivateKeywords: cfg.PrivateKeywords,
 		Gate:            gate,
 		MemoryGuard:     memGuard,
