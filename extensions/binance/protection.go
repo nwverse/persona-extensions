@@ -48,6 +48,8 @@ type protectionPlan struct {
 type algoOrderStatus struct {
 	AlgoID        int64  `json:"algoId"`
 	ClientAlgoID  string `json:"clientAlgoId"`
+	Code          string `json:"code"`
+	Msg           string `json:"msg"`
 	OrderType     string `json:"orderType"`
 	Symbol        string `json:"symbol"`
 	Side          string `json:"side"`
@@ -125,7 +127,11 @@ func (a *app) canAutoProtectionCancel(ctx context.Context, c protectionCancelArg
 	if c.AlgoID > 0 && st.AlgoID != c.AlgoID || c.ClientID != "" && st.ClientAlgoID != c.ClientID {
 		return errors.New("返回的保护单身份与请求不符")
 	}
-	if st.Quantity == "" || st.Quantity == "0" {
+	quantityText := strings.TrimSpace(st.Quantity)
+	if st.ClosePosition || quantityText == "" {
+		return nil
+	}
+	if quantity := ratOf(quantityText); quantity != nil && quantity.Sign() == 0 {
 		return nil
 	}
 	qty, err := decFromString(st.Quantity)
@@ -395,18 +401,22 @@ func (a *app) doProtectionAction(ctx context.Context, requestID, reqKey, name st
 		if err := a.client().signed(ctx, hostUSDM, "DELETE", usdmAlgoPath, q, &st); err != nil {
 			return nil, fmt.Errorf("撤销保护单失败：%v", err)
 		}
+		status := st.AlgoStatus
+		if st.Code == "200" || status == "" {
+			status = "CANCELED"
+		}
 		id := st.AlgoID
 		if id == 0 {
 			id = c.AlgoID
 		}
-		r := writeResult{Text: fmt.Sprintf("已撤销 %s 保护单 #%d（状态 %s，client id %s）", c.Symbol, id, st.AlgoStatus, st.ClientAlgoID),
+		r := writeResult{Text: fmt.Sprintf("已撤销 %s 保护单 #%d（状态 %s，client id %s）", c.Symbol, id, status, st.ClientAlgoID),
 			MessageRef: strconv.FormatInt(id, 10), ArgsKey: reqKey, At: a.now()}
 		_ = a.ledger.update(func(s *ledgerState) error {
 			s.Results[requestID] = r
 			for i := range s.Placed {
 				p := &s.Placed[i]
 				if p.Algo && p.Symbol == c.Symbol && ((c.AlgoID > 0 && p.AlgoID == c.AlgoID) || (c.ClientID != "" && p.ClientID == c.ClientID)) {
-					p.Status = st.AlgoStatus
+					p.Status = status
 				}
 			}
 			return nil
@@ -545,6 +555,9 @@ func (a *app) toolProtectionOrders(ctx context.Context, raw []byte) (string, err
 		if err != nil {
 			return "", err
 		}
+		if st.Symbol != in.Symbol {
+			return "", fmt.Errorf("algo order response symbol %q does not match requested symbol %q", st.Symbol, in.Symbol)
+		}
 		return formatAlgoOrder(st), nil
 	}
 	q := url.Values{"symbol": {in.Symbol}, "algoType": {"CONDITIONAL"}}
@@ -573,9 +586,6 @@ func formatAlgoOrder(st algoOrderStatus) string {
 
 func (a *app) queryAlgoOrder(ctx context.Context, symbol string, id int64, cid string) (algoOrderStatus, error) {
 	q := url.Values{}
-	if symbol != "" {
-		q.Set("symbol", symbol)
-	}
 	if id > 0 {
 		q.Set("algoId", strconv.FormatInt(id, 10))
 	} else {
@@ -607,6 +617,9 @@ func (a *app) resolveUnknownAlgo(ctx context.Context, symbol, cid string) (algoO
 		var ae *apiError
 		switch {
 		case err == nil && st.AlgoID > 0:
+			if st.Symbol != symbol {
+				return algoOrderStatus{}, verdictUnknown
+			}
 			return st, verdictFound
 		case errors.As(err, &ae) && ae.Code == -2013:
 			absent++

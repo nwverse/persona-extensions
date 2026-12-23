@@ -188,6 +188,13 @@ func (a *app) ownOrderRecently(mkt, symbol string, now time.Time) bool {
 func (a *app) followOrders(ctx context.Context, now time.Time) {
 	for _, o := range a.ledger.snapshot().Placed {
 		if o.Algo {
+			if o.Status == "PENDING_SUBMIT" && now.Sub(o.At) < time.Minute {
+				continue
+			}
+			watching := o.Status == "NOT_FOUND" && now.Sub(o.At) < 10*time.Minute
+			if (!o.open() && !watching) || now.Sub(o.At) > 30*24*time.Hour {
+				continue
+			}
 			a.followAlgoOrder(ctx, o, now)
 			continue
 		}
@@ -265,6 +272,13 @@ func (a *app) followAlgoOrder(ctx context.Context, o placedOrder, now time.Time)
 	}
 	st, err := a.queryAlgoOrder(ctx, o.Symbol, o.AlgoID, o.ClientID)
 	if err != nil {
+		var ae *apiError
+		if errors.As(err, &ae) && ae.Code == -2013 {
+			if (o.Status == "UNKNOWN" || o.Status == "PENDING_SUBMIT") && now.Sub(o.At) > 2*time.Minute {
+				a.settleAlgoAbsent(o, now)
+			}
+			return
+		}
 		a.record(err)
 		return
 	}
@@ -272,7 +286,7 @@ func (a *app) followAlgoOrder(ctx context.Context, o placedOrder, now time.Time)
 		a.record(errors.New("Binance algorithm order response has no matching order"))
 		return
 	}
-	if st.AlgoStatus == o.Status && st.AlgoID == o.AlgoID && st.TriggerTime == 0 {
+	if st.AlgoStatus == o.Status && st.AlgoID == o.AlgoID {
 		return
 	}
 	_ = a.ledger.update(func(s *ledgerState) error {
@@ -284,6 +298,9 @@ func (a *app) followAlgoOrder(ctx context.Context, o placedOrder, now time.Time)
 		}
 		return nil
 	})
+	if st.AlgoStatus == o.Status {
+		return
+	}
 	title := fmt.Sprintf("%s %s 保护单 %s", marketName(o.Market), o.Symbol, st.AlgoStatus)
 	body := fmt.Sprintf("算法单 #%d，类型 %s，触发价 %s，实际订单 %s。", st.AlgoID, st.OrderType, st.TriggerPrice, firstOf(st.ActualOrderID, "-"))
 	switch st.AlgoStatus {
@@ -292,6 +309,21 @@ func (a *app) followAlgoOrder(ctx context.Context, o placedOrder, now time.Time)
 	case "CANCELED", "EXPIRED", "REJECTED":
 		a.raise(event{Thread: "order:" + o.key(), Kind: "order_rejected", Tier: "action", Push: "active", At: now, Title: title, Body: body})
 	}
+}
+
+func (a *app) settleAlgoAbsent(o placedOrder, now time.Time) {
+	_ = a.ledger.update(func(s *ledgerState) error {
+		for i := range s.Placed {
+			p := &s.Placed[i]
+			if p.Algo && p.Symbol == o.Symbol && p.ClientID == o.ClientID && (p.Status == "UNKNOWN" || p.Status == "PENDING_SUBMIT") {
+				p.Status = "NOT_FOUND"
+			}
+		}
+		return nil
+	})
+	a.raise(event{Thread: "order:unknown:" + o.ClientID, Kind: "order_rejected", Tier: "fyi", At: now,
+		Title: fmt.Sprintf("币安 %s %s 保护单确认没挂成", marketName(o.Market), o.Symbol),
+		Body:  "币安反复确认没有 client id " + o.ClientID + " 的保护单。"})
 }
 
 func (a *app) watchDeposits(ctx context.Context, now time.Time) {
