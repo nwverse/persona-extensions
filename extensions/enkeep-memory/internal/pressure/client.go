@@ -1,6 +1,6 @@
 // Package pressure makes background work give way to the host's foreground: it reads the hub's advised pressure
 // tier (the read-only Host RPC host.pressure) and, at the safe points of a pass, slows it down or parks it until
-// the host has room again.
+// the host has room again. A wait too long to sit out in place suspends the pass, to be run again later.
 //
 // Reading fails open: a hub without the method, a failed or slow call and a tier this build does not know all read
 // as L0, so a pass never stops because the pressure could not be read.
@@ -239,7 +239,8 @@ func unsupported(err error) bool {
 		}
 	}
 	msg := strings.ToLower(err.Error())
-	for _, m := range []string{"unknown_method", "unknown method", "method not found", "method_not_found", "unimplemented", "not implemented"} {
+	for _, m := range []string{"unknown_method", "unknown method", "method not found", "method_not_found", "unimplemented",
+		"not implemented", "permission_denied", "permission denied"} {
 		if strings.Contains(msg, m) {
 			return true
 		}

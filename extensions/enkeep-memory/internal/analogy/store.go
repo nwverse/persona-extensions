@@ -1749,7 +1749,7 @@ func RunDailyDerivationUnlocked(
 				return true, "memory_rss"
 			}
 		}
-		if wallBudget > 0 && nowFn().Sub(start)-held() >= wallBudget {
+		if wallBudget > 0 && max(nowFn().Sub(start)-held(), 0) >= wallBudget {
 			return true, "wall_clock_budget"
 		}
 		return false, ""

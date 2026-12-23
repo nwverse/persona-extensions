@@ -2,6 +2,7 @@ package pressure
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -17,20 +18,38 @@ const (
 	holdMin      = 2 * time.Second // L2: the gap between looks at the pressure
 	holdMax      = 30 * time.Second
 	holdDefault  = 5 * time.Second // L2 with no hint
-	holdLogEvery = 5 * time.Minute // a long hold says it is still waiting this often
+	holdLogEvery = time.Minute     // a long pause says it is still waiting this often
 	scanBatch    = 16              // L1: a reading loop takes its gap once per this many items
 )
 
+// A pause in place keeps what the pass holds: its transaction (the foreground cannot write meanwhile), the run lock and
+// its memory. So it is bounded: an L2 episode older than suspendAfter suspends the pass, after giving the calls already
+// out up to suspendGrace to end. When the host is short of memory, which the paused pass is itself holding, both are
+// shorter.
+const (
+	suspendAfter    = 90 * time.Second
+	suspendGrace    = 30 * time.Second // suspendAfter+suspendGrace: at most two minutes in place
+	memSuspendAfter = 20 * time.Second
+	memSuspendGrace = 10 * time.Second // memSuspendAfter+memSuspendGrace: at most half a minute in place
+
+	memReason = "mem_soft_limit"
+)
+
+// ErrSuspended is why a pass ended on a pause that went on too long. It is not a failure: the pass keeps its checkpoint
+// and is run again once the pressure has come down.
+var ErrSuspended = errors.New("suspended while the host is under high pressure")
+
 // Stats is what one pass gave way to the host.
 type Stats struct {
-	Eases   int            // L1 gaps taken
-	Holds   int            // L2 pauses (a pause counts once however long it lasts)
-	Waited  time.Duration  // wall time in which something of the pass was held back
-	Reasons map[string]int // the hub's reasons, counted per gap and pause
+	Eases     int            // L1 gaps taken
+	Holds     int            // L2 episodes waited out (once however long, and however many calls waited)
+	Suspended int            // 1: an episode outlasted the pause in place and ended the pass for now
+	Waited    time.Duration  // wall time in which something of the pass was held back
+	Reasons   map[string]int // the hub's reasons, counted per L1 gap and once per L2 episode
 }
 
-// Governor holds one pass back while the host is under pressure. It never ends the pass: the only error any wait
-// returns is the context's, at once. Safe for concurrent use.
+// Governor holds one pass back while the host is under pressure. A wait ends with the context's error, at once; a pause
+// that outlasts its bound suspends the pass (Attach, ErrSuspended). Safe for concurrent use.
 type Governor struct {
 	src  Source
 	base int // model calls at once at L0
@@ -41,17 +60,29 @@ type Governor struct {
 	Now   func() time.Time
 	Sleep func(ctx context.Context, d time.Duration) error
 
-	mu      sync.Mutex
-	tier    Tier
-	steps   int           // loop items passed at L1
-	running int           // model calls admitted and not yet done
-	freed   chan struct{} // closed and replaced whenever a call is done
-	eases   int
-	holds   int
-	reasons map[string]int
-	holding int       // waits in progress
-	since   time.Time // when the first of them began
-	waited  time.Duration
+	mu        sync.Mutex
+	tier      Tier
+	steps     int           // loop items passed at L1
+	running   int           // model calls admitted and not yet done
+	freed     chan struct{} // closed and replaced whenever a call is done
+	eases     int
+	holds     int
+	reasons   map[string]int
+	holding   int       // waits in progress
+	since     time.Time // when the first of them began
+	waited    time.Duration
+	l2        episode // the L2 episode being waited out
+	suspended bool
+	suspend   context.CancelCauseFunc // ends the attached pass; nil: not attached
+}
+
+// episode is one stretch of L2 as the pass's waits see it: it opens with the first wait and ends with the first answer
+// below L2. Everything counted or logged about a pause is kept here, once for all the calls waiting in it.
+type episode struct {
+	since  time.Time // zero: none
+	logged time.Time
+	memory bool // the host was short of memory at some point of it
+	seen   map[string]bool
 }
 
 // NewGovernor governs a pass that makes up to concurrency model calls at once. logf may be nil.
@@ -78,6 +109,19 @@ func With(ctx context.Context, g *Governor) context.Context {
 	return context.WithValue(ctx, ctxKey{}, g)
 }
 
+// Attach marks ctx as With does and lets the governor end it: a pause that outlasts its bound cancels the returned
+// context with ErrSuspended as its cause (see Suspended). stop releases the context.
+func (g *Governor) Attach(ctx context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	g.mu.Lock()
+	g.suspend = cancel
+	g.mu.Unlock()
+	return With(ctx, g), func() { cancel(nil) }
+}
+
+// Suspended says whether ctx ended because its governor suspended the pass, not because its parent did.
+func Suspended(ctx context.Context) bool { return errors.Is(context.Cause(ctx), ErrSuspended) }
+
 // From is the governor ctx carries, nil when the work is not governed (every method of a nil governor is a no-op).
 func From(ctx context.Context) *Governor {
 	g, _ := ctx.Value(ctxKey{}).(*Governor)
@@ -101,7 +145,7 @@ func Quiet(ctx context.Context) bool {
 
 // Checkpoint is a safe point of the pass (a stage boundary, before a batch write): at L0 it returns at once, at L1
 // after a short gap, and at L2 when the pressure has come down. The caller holds no lock the foreground needs. The
-// error is ctx's.
+// error is ctx's, or ErrSuspended when the pause outlasted its bound.
 func Checkpoint(ctx context.Context) error { return checkpoint(ctx, false) }
 
 // Step is the safe point of a reading loop, before each item: like Checkpoint, but at L1 the gap is taken only once
@@ -143,6 +187,9 @@ func (g *Governor) read(ctx context.Context) Reading {
 	g.mu.Lock()
 	was := g.tier
 	g.tier = r.Tier
+	if r.Tier != L2 {
+		g.l2 = episode{}
+	}
 	g.mu.Unlock()
 	if was != r.Tier {
 		g.log("host pressure %s -> %s (reasons: %s)", was, r.Tier, strings.Join(r.Reasons, ","))
@@ -153,15 +200,6 @@ func (g *Governor) read(ctx context.Context) Reading {
 func (g *Governor) log(format string, args ...any) {
 	if g.logf != nil {
 		g.logf(format, args...)
-	}
-}
-
-func (g *Governor) count(n *int, r Reading) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	*n++
-	for _, reason := range r.Reasons {
-		g.reasons[reason]++
 	}
 }
 
@@ -201,30 +239,117 @@ func holdFor(r Reading) time.Duration {
 }
 
 func (g *Governor) ease(ctx context.Context, r Reading) error {
-	g.count(&g.eases, r)
+	g.mu.Lock()
+	g.eases++
+	for _, reason := range r.Reasons {
+		g.reasons[reason]++
+	}
+	g.mu.Unlock()
 	return g.wait(ctx, easeFor(r))
 }
 
 // hold waits in steps until the tier is no longer L2, and returns the reading that ended the wait. The caller acts
-// on that reading rather than asking again, so a pressure that comes and goes cannot keep it waiting for ever.
+// on that reading rather than asking again, so a pressure that comes and goes cannot keep it waiting for ever. An
+// episode that outlasts its bound suspends the pass instead.
 func (g *Governor) hold(ctx context.Context, r Reading) (Reading, error) {
-	g.count(&g.holds, r)
-	start := g.Now()
-	logged := start
 	for r.Tier == L2 {
-		if err := g.wait(ctx, holdFor(r)); err != nil {
+		left, grace := g.pause(r)
+		if left <= 0 {
+			return r, g.giveUp(ctx, r, grace)
+		}
+		if err := g.wait(ctx, min(holdFor(r), left)); err != nil {
 			return r, err
 		}
 		r = g.read(ctx)
 		if err := ctx.Err(); err != nil {
 			return r, err
 		}
-		if now := g.Now(); r.Tier == L2 && now.Sub(logged) >= holdLogEvery {
-			logged = now
-			g.log("host pressure still L2 after %s (reasons: %s)", now.Sub(start).Round(time.Second), strings.Join(r.Reasons, ","))
-		}
 	}
 	return r, nil
+}
+
+// pause books a wait at the L2 reading r into the episode: how long the episode may still be waited out in place, and
+// how long the calls already out are then given.
+func (g *Governor) pause(r Reading) (left, grace time.Duration) {
+	g.mu.Lock()
+	now := g.Now()
+	if g.l2.since.IsZero() {
+		g.l2 = episode{since: now, logged: now, seen: map[string]bool{}}
+		g.holds++
+	}
+	for _, reason := range r.Reasons {
+		if !g.l2.seen[reason] {
+			g.l2.seen[reason] = true
+			g.reasons[reason]++
+		}
+		g.l2.memory = g.l2.memory || reason == memReason
+	}
+	after, grace := suspendAfter, suspendGrace
+	if g.l2.memory {
+		after, grace = memSuspendAfter, memSuspendGrace
+	}
+	age := now.Sub(g.l2.since)
+	still := now.Sub(g.l2.logged) >= holdLogEvery
+	if still {
+		g.l2.logged = now
+	}
+	g.mu.Unlock()
+	if still {
+		g.log("host pressure still L2 after %s (reasons: %s)", age.Round(time.Second), strings.Join(r.Reasons, ","))
+	}
+	return after - age, grace
+}
+
+// giveUp ends the attached pass with ErrSuspended once the calls already out are over (or grace has passed). The error
+// is that of ctx when it has ended, as any stop of the pass, and ErrSuspended otherwise.
+func (g *Governor) giveUp(ctx context.Context, r Reading, grace time.Duration) error {
+	g.finishCalls(ctx, grace)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	g.mu.Lock()
+	first, suspend := !g.suspended, g.suspend
+	g.suspended = true
+	g.mu.Unlock()
+	if first {
+		g.log("host pressure L2 too long to wait out in place: suspending the pass (reasons: %s)", strings.Join(r.Reasons, ","))
+	}
+	if suspend != nil {
+		suspend(ErrSuspended)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return ErrSuspended
+}
+
+// finishCalls waits until no admitted call is out, for at most grace: what a call answers is kept by the pass's
+// checkpoint, while ending the pass under it would have the call asked again.
+func (g *Governor) finishCalls(ctx context.Context, grace time.Duration) {
+	var over chan struct{}
+	for {
+		g.mu.Lock()
+		running, freed := g.running, g.freed
+		g.mu.Unlock()
+		if running == 0 {
+			return
+		}
+		if over == nil {
+			defer g.held()()
+			timer, stop := context.WithCancel(ctx)
+			defer stop()
+			over = make(chan struct{})
+			go func(over chan<- struct{}) {
+				defer close(over)
+				_ = g.Sleep(timer, grace)
+			}(over)
+		}
+		select {
+		case <-freed:
+		case <-over:
+			return
+		}
+	}
 }
 
 // limit is how many model calls may be out at tier t (0: no limit of the governor's own).
@@ -236,8 +361,11 @@ func (g *Governor) limit(t Tier) int {
 }
 
 // Admit is the safe point before a new model call (it is the model package's Gate). At L1 half as many calls may be
-// out, spaced by a gap; at L2 none is signed. Calls already out are never touched. done gives the place back.
+// out, spaced by a gap; at L2 none is admitted. A pause leaves calls already out alone. done gives the place back.
 func (g *Governor) Admit(ctx context.Context) (done func(), err error) {
+	if g == nil {
+		return func() {}, ctx.Err()
+	}
 	r := g.read(ctx)
 	for {
 		if err := ctx.Err(); err != nil {
@@ -271,7 +399,12 @@ func (g *Governor) Admit(ctx context.Context) (done func(), err error) {
 			done()
 			return nil, err
 		}
-		if r = g.read(ctx); r.Tier == L2 {
+		r = g.read(ctx)
+		if err := ctx.Err(); err != nil {
+			done()
+			return nil, err
+		}
+		if r.Tier == L2 {
 			done() // the pressure rose during the gap: wait without keeping a place
 			continue
 		}
@@ -309,6 +442,10 @@ func (g *Governor) Waited() time.Duration {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	return g.waitedLocked()
+}
+
+func (g *Governor) waitedLocked() time.Duration {
 	d := g.waited
 	if g.holding > 0 {
 		d += g.Now().Sub(g.since)
@@ -316,15 +453,18 @@ func (g *Governor) Waited() time.Duration {
 	return d
 }
 
-// Stats is what the pass gave way to so far.
+// Stats is what the pass gave way to so far, taken at one moment.
 func (g *Governor) Stats() Stats {
 	if g == nil {
 		return Stats{}
 	}
-	waited := g.Waited()
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return Stats{Eases: g.eases, Holds: g.holds, Waited: waited, Reasons: maps.Clone(g.reasons)}
+	s := Stats{Eases: g.eases, Holds: g.holds, Waited: g.waitedLocked(), Reasons: maps.Clone(g.reasons)}
+	if g.suspended {
+		s.Suspended = 1
+	}
+	return s
 }
 
 // Summary is one line for the log, "" when the pass never gave way.
@@ -337,6 +477,6 @@ func (g *Governor) Summary() string {
 	for _, k := range slices.Sorted(maps.Keys(s.Reasons)) {
 		reasons = append(reasons, fmt.Sprintf("%s=%d", k, s.Reasons[k]))
 	}
-	return fmt.Sprintf("l1_yields=%d l2_pauses=%d wait_ms=%d reasons=%s",
-		s.Eases, s.Holds, s.Waited.Milliseconds(), strings.Join(reasons, ","))
+	return fmt.Sprintf("l1_yields=%d l2_pauses=%d suspended=%d wait_ms=%d reasons=%s",
+		s.Eases, s.Holds, s.Suspended, s.Waited.Milliseconds(), strings.Join(reasons, ","))
 }

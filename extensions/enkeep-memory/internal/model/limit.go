@@ -3,6 +3,7 @@ package model
 import (
 	"container/heap"
 	"context"
+	"reflect"
 	"sync"
 	"time"
 )
@@ -55,6 +56,9 @@ type Gate interface {
 
 // WithGate makes every limited call made with ctx pass g first.
 func WithGate(ctx context.Context, g Gate) context.Context {
+	if v := reflect.ValueOf(g); g == nil || v.Kind() == reflect.Pointer && v.IsNil() {
+		return ctx // a nil pointer in the interface is no gate either
+	}
 	return context.WithValue(ctx, keyGate, g)
 }
 
@@ -158,6 +162,12 @@ func (l *Limiter) Acquire(ctx context.Context) (release func(), err error) {
 		}
 	}
 	l.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		// Queuing a stopped call could take a turn, and with it one of the minute's, only to give it back.
+		l.mu.Unlock()
+		done()
+		return nil, err
+	}
 	w := &waiter{prio: PriorityOf(ctx), seq: l.seq, ready: make(chan struct{})}
 	l.seq++
 	heap.Push(&l.waiting, w)

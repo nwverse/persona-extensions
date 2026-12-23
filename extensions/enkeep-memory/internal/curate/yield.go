@@ -15,8 +15,11 @@ import (
 //   - reading loops and the units' loop: yieldStep; the points before consolidation, signals and the commit:
 //     yieldPoint;
 //   - every new model call: the governor is the limiter's gate (model.WithGate).
+//
+// A pause that outlasts its bound (pressure.ErrSuspended) cancels the pass's context, so the pass stops the way a drain
+// stops it: the transaction is dropped, the checkpoint kept, and the scheduler runs the day again later.
 
-// governDaily puts the pass of day under the host's pressure; done logs what it gave way to.
+// governDaily puts the pass of day under the host's pressure; done logs what it gave way to and releases the context.
 func (c *Curator) governDaily(ctx context.Context, day string) (context.Context, func()) {
 	if c.Pressure == nil {
 		return ctx, func() {}
@@ -24,10 +27,12 @@ func (c *Curator) governDaily(ctx context.Context, day string) (context.Context,
 	gov := pressure.NewGovernor(c.Pressure, min(c.Workers, model.LimitConcurrent), func(format string, args ...any) {
 		c.logf("daily %s: "+format, append([]any{day}, args...)...)
 	})
-	if c.governorTune != nil {
-		c.governorTune(gov)
+	if c.TuneGovernor != nil {
+		c.TuneGovernor(gov)
 	}
-	return model.WithGate(pressure.With(ctx, gov), gov), func() {
+	ctx, stop := gov.Attach(ctx)
+	return model.WithGate(ctx, gov), func() {
+		defer stop()
 		if s := gov.Summary(); s != "" {
 			c.logf("daily %s gave way to the host: %s", day, s)
 		}

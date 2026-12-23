@@ -426,7 +426,7 @@ func (c *Curator) runDailyStanceV2PostPassUnlocked(
 	retFrames, retRulers := c.reconcileAnalogyLifecycleUnlocked(day, dir, mode)
 
 	if mode != StanceV2Off && !rep.Yielded && ctx.Err() == nil {
-		remBudget := c.dailyStanceV2WallClockBudget() - (c.now().Sub(start) - held())
+		remBudget := c.dailyStanceV2WallClockBudget() - max(c.now().Sub(start)-held(), 0)
 		if remBudget > 0 {
 			anRep, anErr := c.runDailyAnalogyPassUnlocked(ctx, day, dir, mode, c.Model, rt, cfg, remBudget)
 			if anErr != nil {

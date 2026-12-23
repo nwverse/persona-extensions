@@ -214,6 +214,8 @@ type app struct {
 	histSeams *historyRunSeams
 	// dailyBackoff tracks per-day consecutive non-paused daily failure backoff under a.mu (0.7.8).
 	dailyBackoff map[string]dailyBackoffState
+	// suspended holds, under a.mu, the passes host pressure suspended (pressure_retry.go), by their triedKey.
+	suspended map[string]suspendedPass
 	// draining is set by DrainBackground (extension.drain): no background pass starts until it is cleared.
 	draining bool
 	// wirePlaces keeps the persisted wire-places-cache.json copy and singleflight
@@ -1538,7 +1540,9 @@ func (a *app) tick(ctx context.Context) {
 		return
 	}
 	if next := a.backfillNext(); next != "" && !a.attempted("backfill@"+next) {
-		a.startPass(ctx, "backfill", next)
+		if !a.pressureHeld(tickCtx, "backfill@"+next, nowFn()) {
+			a.startPass(ctx, "backfill", next)
+		}
 		return
 	}
 	dailyAtStr, weeklyAtStr := a.scheduleTimes()
@@ -1546,13 +1550,13 @@ func (a *app) tick(ctx context.Context) {
 	// pass, which the next start runs alone (daily_checkpoint.go).
 	if dailyAt, dailyEnabled := curate.ParseScheduleTime(dailyAtStr, now, c.Loc); dailyEnabled && !now.Before(dailyAt) &&
 		(!a.ran("daily", yesterday) || a.hasPendingDailyCheckpoint(yesterday)) {
-		if !a.dailyInBackoff(yesterday, nowFn()) {
+		if !a.dailyInBackoff(yesterday, nowFn()) && !a.pressureHeld(tickCtx, yesterday, nowFn()) {
 			a.startPass(ctx, "daily", yesterday)
 		}
 		return
 	}
 	for _, day := range a.committedDailyCheckpointDays() {
-		if day != yesterday && !a.attempted(day) {
+		if day != yesterday && !a.attempted(day) && !a.pressureHeld(tickCtx, day, nowFn()) {
 			a.startPass(ctx, "daily", day)
 			return
 		}
@@ -1620,13 +1624,17 @@ func (a *app) tick(ctx context.Context) {
 	// Days queued with force (enkeep_rerun force) run first, although they carry the current prompt's marker.
 	for _, day := range forced {
 		if day < today && !a.attempted(day) {
-			a.startPass(ctx, "daily", day)
+			if !a.pressureHeld(tickCtx, day, nowFn()) {
+				a.startPass(ctx, "daily", day)
+			}
 			return
 		}
 	}
 	for _, day := range days {
 		if !a.reran(day) && !a.attempted(day) {
-			a.startPass(ctx, "daily", day)
+			if !a.pressureHeld(tickCtx, day, nowFn()) {
+				a.startPass(ctx, "daily", day)
+			}
 			return
 		}
 	}
@@ -2131,6 +2139,13 @@ func (a *app) start(ctx context.Context, kind, period string) bool {
 			if errors.Is(err, curate.ErrBackgroundPaused) {
 				log.Printf("enkeep-memory %s %s: paused cleanly at checkpoint boundary", kind, period)
 				err = nil
+			}
+			if errors.Is(err, pressure.ErrSuspended) {
+				// The host stayed under high pressure: not a try and not a failure; the tick runs it again later.
+				a.suspendLocked(kind, period, nowFn())
+				err = nil
+			} else if rawErr == nil {
+				delete(a.suspended, triedKey(kind, period))
 			}
 			if errors.Is(err, curate.ErrModelDown) {
 				a.paused = append(a.paused, triedKey(kind, period)) // tried again after the pause, not only at the next start

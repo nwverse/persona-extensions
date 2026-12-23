@@ -111,7 +111,7 @@ func TestCheckpointClampsTheWaits(t *testing.T) {
 func TestHoldResumesWhenThePressureFalls(t *testing.T) {
 	high := Reading{Tier: L2, Reasons: []string{"io_psi"}}
 	for _, after := range []Tier{L0, L1} {
-		src := &dial{onN: map[int]Reading{1: high, 200: {Tier: after}}}
+		src := &dial{onN: map[int]Reading{1: high, 18: {Tier: after}}}
 		logs := &logBook{}
 		g := NewGovernor(src, 4, logs.logf)
 		slept := recordedSleeps(g)
@@ -119,17 +119,17 @@ func TestHoldResumesWhenThePressureFalls(t *testing.T) {
 			t.Fatal(err)
 		}
 		s := g.Stats()
-		if len(*slept) != 199 || s.Holds != 1 || s.Eases != 0 || s.Waited != 199*holdDefault || s.Reasons["io_psi"] != 1 {
+		if len(*slept) != 17 || s.Holds != 1 || s.Eases != 0 || s.Waited != 17*holdDefault || s.Reasons["io_psi"] != 1 {
 			t.Fatalf("after %v: sleeps=%d stats=%+v", after, len(*slept), s)
 		}
 		// One line per change of tier and one every holdLogEvery, never one per look.
 		if n := logs.count("->"); n != 2 {
 			t.Fatalf("tier lines = %d", n)
 		}
-		if n := logs.count("still L2"); n != 3 {
+		if n := logs.count("still L2"); n != 1 {
 			t.Fatalf("still-waiting lines = %d", n)
 		}
-		if !strings.HasPrefix(g.Summary(), "l1_yields=0 l2_pauses=1 wait_ms=995000 reasons=io_psi=1") {
+		if !strings.HasPrefix(g.Summary(), "l1_yields=0 l2_pauses=1 suspended=0 wait_ms=85000 reasons=io_psi=1") {
 			t.Fatalf("summary = %q", g.Summary())
 		}
 	}

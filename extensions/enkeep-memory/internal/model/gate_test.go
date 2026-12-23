@@ -59,3 +59,34 @@ func TestLimiterPassesItsGate(t *testing.T) {
 		t.Fatalf("out=%d waiting=%d lastMinute=%d", out, waiting, last)
 	}
 }
+
+// A stopped call must not be queued: with a turn free it would take one, and with it one of the minute's.
+func TestLimiterGivesNoTurnToAStoppedCall(t *testing.T) {
+	l := &Limiter{Concurrent: 4, PerMinute: 100}
+	g := &countingGate{}
+	ctx, cancel := context.WithCancel(WithGate(context.Background(), g))
+	cancel()
+	for range 20 {
+		if _, err := l.Acquire(ctx); !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v", err)
+		}
+	}
+	if out, waiting, last := l.Stats(); out != 0 || waiting != 0 || last != 0 {
+		t.Fatalf("out=%d waiting=%d lastMinute=%d", out, waiting, last)
+	}
+	if g.admitted.Load() != 20 || g.done.Load() != 20 {
+		t.Fatalf("admitted=%d done=%d", g.admitted.Load(), g.done.Load())
+	}
+}
+
+func TestWithGateIgnoresANilGate(t *testing.T) {
+	var typed *countingGate
+	for _, g := range []Gate{nil, typed} {
+		l := &Limiter{Concurrent: 1, PerMinute: 10}
+		release, err := l.Acquire(WithGate(context.Background(), g))
+		if err != nil {
+			t.Fatal(err)
+		}
+		release()
+	}
+}

@@ -65,8 +65,8 @@ type Curator struct {
 	Workers int
 	// Pressure, when set, is the host's pressure: the daily pass gives way to it (curate/yield.go). nil: never.
 	Pressure pressure.Source
-	// governorTune adjusts a pass's governor before it starts (tests only; nil in production).
-	governorTune func(*pressure.Governor)
+	// TuneGovernor adjusts a pass's governor before it starts (tests replace its clock; nil in production).
+	TuneGovernor func(*pressure.Governor)
 	// prefetchOpts overrides windowSize/probe in package-internal bounded-window tests;
 	// always zero-valued in production (written only by tests; default K = 3*W with internal watermark probe).
 	prefetchOpts prefetchOpts
@@ -1379,6 +1379,10 @@ func (c *Curator) scanRecordingUnitsWithResolutions(ctx context.Context, day str
 		}
 		if !c.isRecordingDirty(id) && recordingSkipCursorUnchanged(c.recordingCursor(id), candidates[id].Updated) {
 			continue
+		}
+		// Each recording left is a read from the hub: give way between them.
+		if err := yieldStep(ctx); err != nil {
+			return nil, err
 		}
 		u, ok, err := c.recordingUnitWithResolutions(ctx, candidates[id], day, false, resolutions)
 		if err != nil {

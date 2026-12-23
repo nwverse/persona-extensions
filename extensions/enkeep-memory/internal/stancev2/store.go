@@ -1924,7 +1924,7 @@ func ApplyUnitsUnlocked(
 			batchErr = ctx.Err()
 			break
 		}
-		if wallBudget > 0 && nowFn().Sub(start)-held() >= wallBudget {
+		if wallBudget > 0 && max(nowFn().Sub(start)-held(), 0) >= wallBudget {
 			rep.Yielded = true
 			rep.YieldReason = "wall_clock_budget"
 			break

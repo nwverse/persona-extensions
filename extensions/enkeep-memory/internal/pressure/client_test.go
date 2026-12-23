@@ -185,6 +185,10 @@ func TestClientOldHubReadsAsL0AndCoolsDown(t *testing.T) {
 		"coded":         &ext.Error{Code: "unknown_method", Message: "unknown method host.pressure"},
 		"message only":  errors.New("method not found"),
 		"unimplemented": &ext.Error{Code: "unimplemented", Message: "no"},
+		// A hub that does not grant the method to extensions is not asked every look either.
+		"permission_denied":         &ext.Error{Code: "permission_denied", Message: "not granted"},
+		"permission_denied as text": errors.New("rpc error: permission_denied"),
+		"permission denied as text": errors.New("Permission denied for host.pressure"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := &stubHub{err: err}

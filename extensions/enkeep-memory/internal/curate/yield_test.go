@@ -83,7 +83,7 @@ func TestDailyPressure_HighPressurePausesAndResumesTheSameDay(t *testing.T) {
 		}
 		return pressure.Reading{}
 	})
-	c.governorTune = func(g *pressure.Governor) {
+	c.TuneGovernor = func(g *pressure.Governor) {
 		g.Sleep = func(ctx context.Context, _ time.Duration) error {
 			sleeps.Add(1)
 			lockIsFree(t, c)
@@ -144,7 +144,7 @@ func TestDailyPressure_CancelDuringAPauseStopsAtOnceAndResumes(t *testing.T) {
 			defer cancel()
 			var canceledAt atomic.Int64
 			var once sync.Once
-			c.governorTune = func(g *pressure.Governor) {
+			c.TuneGovernor = func(g *pressure.Governor) {
 				real := g.Sleep
 				g.Sleep = func(ctx context.Context, d time.Duration) error {
 					once.Do(func() {
@@ -219,7 +219,7 @@ func TestDailyPressure_LightPressureShrinksTheModelCalls(t *testing.T) {
 		c := openPressureCurator(t, t.TempDir(), mdl, true)
 		c.Workers = 4
 		c.Pressure = pressureFunc(func(context.Context) pressure.Reading { return pressure.Reading{Tier: tier} })
-		c.governorTune = func(g *pressure.Governor) {
+		c.TuneGovernor = func(g *pressure.Governor) {
 			g.Sleep = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
 		}
 		run, err := c.RunDaily(context.Background(), ckptDay, false)

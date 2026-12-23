@@ -25,6 +25,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/pressure"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/prompts"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/schema"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/speaker"
@@ -105,7 +106,9 @@ func admitSmallDay(decisions []triage.Decision, units []Unit, cfg triage.Config)
 // A pass that is not a dry run keeps its progress in the day's own checkpoint (daily_checkpoint.go) and writes
 // state.json once, at the commit: a pass stopped before it resumes from the checkpoint with no repeated model call,
 // and a pass stopped after it only runs the stance pass that is left. A cancel (a shutdown) returns
-// context.Canceled after the checkpoint's last records, never a failure that would count against the day.
+// context.Canceled after the checkpoint's last records, never a failure that would count against the day. A pass
+// suspended on host pressure stops the same way, releases its transaction and the run lock, and returns
+// pressure.ErrSuspended: the day is run again once the pressure has come down.
 func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry bool, priorRefusalRetries int) (*store.Run, error) {
 	if !dry {
 		c.lockRun()
@@ -126,6 +129,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		run *store.Run
 		err error
 	)
+	parent := ctx // ctx below is also ended by the pass's own suspension
 	if !dry {
 		var done func()
 		ctx, done = c.governDaily(ctx, day)
@@ -142,9 +146,14 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		// A call that failed because the pass was stopped is the stop, not a failure of the day.
 		err = ctx.Err()
 	}
+	// Suspended with something left: the pass before its commit, or only the stance pass after it.
+	suspended := pressure.Suspended(ctx) && parent.Err() == nil && (err != nil || cp != nil && !cp.hasCompleted(DailyStageS6))
+	if suspended {
+		err = fmt.Errorf("daily %s: %w", day, pressure.ErrSuspended)
+	}
 	var pause *dailyPause
 	paused := errors.As(err, &pause) || errors.Is(err, ErrBackgroundPaused)
-	if !dry && c.St != nil && (pause != nil || c.St.TxnPoisoned()) && ctx.Err() == nil {
+	if !dry && c.St != nil && (pause != nil || c.St.TxnPoisoned()) && parent.Err() == nil {
 		// Stopped before the commit, the process going on: the state is read again from the disk (nothing of the
 		// pass was written), the calls it paid for are noted, and a pause leaves only its marker.
 		c.St.Lock()
@@ -183,14 +192,17 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	}
 	if cp != nil {
 		switch {
-		case ctx.Err() != nil:
-			cp.stop(true, ctx.Err().Error())
-		case paused:
+		case parent.Err() != nil:
+			cp.stop(true, parent.Err().Error())
+		case suspended, paused:
 			// A pause keeps the checkpoint: the next pass replays what was asked and goes on from there.
 			cp.stop(true, err.Error())
 		case err != nil:
 			cp.stop(false, err.Error())
 		}
+	}
+	if suspended {
+		memguard.Reclaim("daily") // what the pass held is garbage now, and the host is short of room
 	}
 	return run, err
 }
