@@ -711,3 +711,54 @@ func TestProbeLauncherCatalogIsOptional(t *testing.T) {
 	default:
 	}
 }
+
+func TestResolveCommitSerializesConcurrentTargetedFetches(t *testing.T) {
+	_, remote := newTestRepo(t)
+	if err := os.WriteFile(filepath.Join(remote, "a.txt"), []byte("a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, remote, "add", ".")
+	runGit(t, remote, "commit", "-q", "-m", "commit-a")
+	shaA := runGit(t, remote, "rev-parse", "HEAD")
+
+	clone := filepath.Join(t.TempDir(), "clone")
+	runGit(t, t.TempDir(), "clone", "-q", remote, clone)
+
+	runGit(t, remote, "checkout", "-q", "-b", "branch-b", shaA+"~1")
+	if err := os.WriteFile(filepath.Join(remote, "b.txt"), []byte("b\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, remote, "add", ".")
+	runGit(t, remote, "commit", "-q", "-m", "commit-b")
+	shaB := runGit(t, remote, "rev-parse", "HEAD")
+
+	runGit(t, remote, "checkout", "-q", "-b", "branch-c", shaA+"~1")
+	if err := os.WriteFile(filepath.Join(remote, "c.txt"), []byte("c\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, remote, "add", ".")
+	runGit(t, remote, "commit", "-q", "-m", "commit-c")
+	shaC := runGit(t, remote, "rev-parse", "HEAD")
+
+	// Resolve two uncached custom refs on the same local clone concurrently; each must receive its own SHA.
+	runGit(t, remote, "update-ref", "refs/custom/b", shaB)
+	runGit(t, remote, "update-ref", "refs/custom/c", shaC)
+
+	type result struct {
+		got, want string
+		err       error
+	}
+	out := make(chan result, 2)
+	for ref, want := range map[string]string{"refs/custom/b": shaB, "refs/custom/c": shaC} {
+		go func(ref, want string) {
+			got, err := resolveCommit(t.Context(), clone, ref)
+			out <- result{got: got, want: want, err: err}
+		}(ref, want)
+	}
+	for range 2 {
+		res := <-out
+		if res.err != nil || res.got != res.want {
+			t.Fatalf("concurrent resolveCommit = (%q, %v), want %q", res.got, res.err, res.want)
+		}
+	}
+}
