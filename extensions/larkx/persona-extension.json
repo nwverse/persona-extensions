@@ -2,8 +2,8 @@
   "manifest_version": 1,
   "id": "larkx",
   "name": "飞书（LarkAgentX）",
-  "version": "0.7.3",
-  "description": "用 LarkAgentX 以你本人的身份接飞书：扫码登录即可同步现有会话和未读消息，全部历史聊天、实时消息与云文档/Wiki 可进知识库并抓事件进收件箱（支持隐私排除会话、自动表情确认、飞书已读自动结单与实时快照），支持在 Persona 内原生打开飞书文档（docx/wiki/docs）与助手读取文档正文，经手机确认后以你的身份发送、编辑或撤回；支持消息/文档搜索、上下文与完整话题回溯、已读状态查询、在任意会话里以触发前缀（默认 /agent）或 @自己交给助手，以及按白名单授权访客私聊代答。走逆向的网页版协议，不是官方接口。",
+  "version": "0.8.0",
+  "description": "用 LarkAgentX 以你本人的身份接飞书：扫码登录即可同步现有会话和未读消息，全部历史聊天、实时消息与云文档/Wiki 可进知识库并抓事件进收件箱（支持隐私排除会话、自动表情确认、飞书已读自动结单与实时快照），支持在 Persona 内原生打开飞书文档（docx/wiki/docs）与助手读取文档正文，经手机确认后以你的身份发送、编辑或撤回；支持消息/文档搜索、上下文与完整话题回溯、已读状态查询、在任意会话里以触发前缀（默认 /agent）或 @自己交给助手、按规则授权受信任发送人触发完整助手，以及按白名单授权访客私聊代答。走逆向的网页版协议，不是官方接口。",
   "publisher": "nwverse",
   "homepage": "https://github.com/cv-cat/LarkAgentX",
   "icon": "assets/icon.png",
@@ -209,8 +209,74 @@
         "type": "boolean",
         "title": "@自己唤起助手",
         "section": "channel",
-        "description": "默认开启。本人发的消息里用飞书 at 标签 @登录账号本人，也交给助手，请求中去掉这个 @；规则和触发前缀一致，只认本人发的新鲜消息，别人 @你、助手自己的回复都不算。只 @自己没有内容时结合上下文处理。关闭后，触发前缀（默认 /agent）仍可用，已配置的独立对话命令（agent_command_threads）仍按命令固定路由。",
+        "description": "默认开启。本人发的消息里用飞书 at 标签 @登录账号本人，也交给助手，请求中去掉这个 @；规则和触发前缀一致，只认本人发的新鲜消息，未授权他人 @你、助手自己的回复都不算。受信任发送人规则（agent_trusted_rules）中显式开启「允许 @我 触发」的规则也受本开关控制。只 @自己没有内容时结合上下文处理。关闭后，触发前缀（默认 /agent）仍可用，已配置的独立对话命令（agent_command_threads）仍按命令固定路由。",
         "default": true
+      },
+      "agent_trusted_rules": {
+        "type": "array",
+        "title": "受信任发送人规则",
+        "section": "channel",
+        "description": "按条配置可触发完整 /agent 助手的受信任发送人规则（最多 64 条，默认空列表）：可指定生效范围（指定会话、所有私聊、所有群聊或所有地方）、允许的触发前缀（留空默认仅 /agent；支持填写一个或多个前缀，用逗号、分号、空格或换行分隔）及是否允许结构化 @我 触发（默认关闭，避免在群聊或全局范围里日常 @我 误触发完整 Agent）。同一发送人命中当前会话的多条规则取并集生效。注意：这会授予与本人 /agent 相同的完整助手能力（含完整会话上下文、知识库、文档与工具权限），不是 guest_dm_* 隔离访客沙箱，请只授权完全信任的人；未命中受信任规则（或仅 @我 但未开启允许 @我 触发）的非本人私聊消息仍按原有 guest_dm_* 访客流程处理，不受影响。",
+        "default": [],
+        "maxItems": 64,
+        "items": {
+          "type": "object",
+          "required": [
+            "sender_id",
+            "scope"
+          ],
+          "properties": {
+            "sender_id": {
+              "type": "string",
+              "title": "发送者 ID",
+              "minLength": 1,
+              "maxLength": 200,
+              "pattern": "^[A-Za-z0-9_.:-]+$",
+              "description": "larkx 消息、larkx_members 或 larkx_search 返回的精确稳定发送者 ID（与 guest_dm_allowed_senders 同一 ID 体系，区分大小写，不使用显示名，不含空白或通配符）。"
+            },
+            "scope": {
+              "type": "string",
+              "title": "生效范围",
+              "oneOf": [
+                {
+                  "const": "chat",
+                  "title": "指定会话"
+                },
+                {
+                  "const": "dm",
+                  "title": "所有私聊"
+                },
+                {
+                  "const": "group",
+                  "title": "所有群聊"
+                },
+                {
+                  "const": "all",
+                  "title": "所有地方（私聊和群聊）"
+                }
+              ],
+              "description": "指定会话：仅在下方「指定会话 ID」填写的单个群聊或私聊生效；所有私聊：在该发送人与你的任意 1:1 私聊生效；所有群聊：在该发送人所在的任意群聊（含话题群）生效；所有地方：私聊与群聊全部生效。无法核实会话类型时按安全默认不放行。"
+            },
+            "chat_id": {
+              "type": "string",
+              "title": "指定会话 ID",
+              "maxLength": 200,
+              "pattern": "^(|[A-Za-z0-9_.:-]+)$",
+              "description": "仅「生效范围」选「指定会话」时必填，填写 larkx_chats 返回的精确会话 ID（与 guest_dm_allowed_chats 同一 ID 体系，区分大小写，不含空白或通配符）；选其他范围时必须留空。"
+            },
+            "prefixes": {
+              "type": "string",
+              "title": "允许的触发前缀",
+              "maxLength": 500,
+              "description": "可选，留空默认仅允许 /agent。可填写一个或多个前缀，用逗号、分号、空格或换行分隔（如 /agent, >> 或 /agent, /ai）。每个前缀须 2–100 个字符、不含空白、控制字符或冒号、不以 @ 开头，不能使用 /stop、/停止、/停、/help、/new、/main、/status 等保留命令，也不能与 AI 回复末尾冲突。"
+            },
+            "allow_mention": {
+              "type": "boolean",
+              "title": "允许 @我 触发",
+              "description": "默认关闭：仅允许上面的触发前缀，避免在群聊或全局范围里日常 @我 误触发完整 Agent。显式开启后，对方用真实飞书 @ 标签提及登录账号本人时也会触发（@所有人 和纯文本 @名字 不算，且受全局「@自己唤起助手」开关控制）。即使关闭，对方发「@我 /agent ...」这类带真实 @我 + 允许前缀的消息仍按前缀正常触发。"
+            }
+          }
+        }
       },
       "guest_dm_enabled": {
         "type": "boolean",

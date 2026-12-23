@@ -1009,6 +1009,7 @@ class AgentTopicTest(unittest.TestCase):
                 "auto_react_emoji",
                 "agent_reply_suffix",
                 "agent_mention",
+                "agent_trusted_rules",
                 "guest_dm_enabled",
                 "guest_dm_allowed_senders",
                 "guest_dm_allowed_chats",

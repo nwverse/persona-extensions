@@ -18,6 +18,8 @@ Use Feishu as yourself through [LarkAgentX](https://github.com/cv-cat/LarkAgentX
 - **In-app Feishu document reader & `larkx_read_doc` (0.7.0).**
   - Declares `contributes.api` (`prefix: "lark"`, `features: ["lark_docs"]`) and `contributes.messaging` (`documents` capability + `links` for `/docx/`, `/docs/`, `/doc/`, `/wiki/`), serving `GET /api/v1/lark/raw/documents/read` (`format=json` ProseMirror tree and `format=markdown`), `GET /api/v1/lark/raw/documents/media/<token>`, `GET /api/v1/messaging/larkx/documents`, and `GET /api/v1/messaging/larkx/media/doc/<token>` over the existing Feishu web session cookies so Persona apps open Feishu documents natively with inline images and copy/export permission flags.
   - Adds the read-only `larkx_read_doc` assistant tool to read Feishu `docx`, `wiki` (pointing to docx or legacy doc), and legacy `docs` bodies as clean Markdown with outline and permission flags.
+- **Scoped trusted sender rules (`agent_trusted_rules`, 0.8.0).**
+  - Adds structured `agent_trusted_rules` (up to 64 rules, default empty) so authorized non-owner senders can trigger the full `/agent` assistant by exact `chat`, all `dm`, all `group`, or `all` chats with per-rule `prefixes` (default `/agent`) and opt-in `allow_mention` (default `false`), while keeping `guest_dm_*` fallback intact for non-matching DMs. See [Trusted sender rules](#trusted-sender-rules-080).
 
 ## Persona Messages
 
@@ -147,7 +149,46 @@ With user consent, a host can call the `larkx_mark_read` action with `chat` and 
 
 Write your configured trigger prefix (default `/agent`, set via `agent_prefix`), such as `/agent <what to do>`, or mention your own signed-in Feishu account with a real rich-text @ tag in your own message. The @ tag is removed from the request. A mention without any other text uses the same context-based request as an empty trigger-prefix message.
 
-Only your own fresh live messages qualify: another person mentioning you does not invoke the assistant, and a reply ending with the configured AI-answer marker is ignored. Typing an `@name` as plain text is not a mention. Set **@自己唤起助手** (`agent_mention`, enabled by default) to `false` to allow only the configured trigger prefix (`agent_prefix`, `/agent` by default).
+Only your own fresh live messages qualify by default: an unauthorized person mentioning you does not invoke the assistant, and a reply ending with the configured AI-answer marker is ignored. Typing an `@name` as plain text is not a mention. Set **@自己唤起助手** (`agent_mention`, enabled by default) to `false` to disable mention-only triggering while keeping configured trigger prefixes active.
+
+## Trusted sender rules (0.8.0)
+
+**受信任发送人规则** (`agent_trusted_rules`, default empty, up to 64 rules) authorizes selected non-owner senders to invoke the **full** `/agent` assistant—with the same conversation context, knowledge base, documents, and tools as your own `/agent`. This is **not** the isolated `guest_dm_*` guest sandbox; only authorize people you fully trust, and keep in mind that everyone in an authorized group can see the replies.
+
+Each rule is a flat object in the Persona configuration form (all subfields are scalar to satisfy Persona Hub's `ObjectList` schema):
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `sender_id` | Yes | Exact, case-sensitive stable sender ID from `larkx` messages, `larkx_members`, or `larkx_search` (same ID scheme as `guest_dm_allowed_senders`; no display names, whitespace, or wildcards). |
+| `scope` | Yes | `chat` (single conversation matching `chat_id`), `dm` (all 1:1 direct chats with this sender), `group` (all group and topic chats with this sender), or `all` (all direct and group chats). |
+| `chat_id` | Only when `scope` is `chat` | Exact chat ID from `larkx_chats` (same ID scheme as `guest_dm_allowed_chats`). Must stay empty for `dm`, `group`, or `all`. |
+| `prefixes` | No | Optional delimited string of one or more allowed trigger prefixes separated by `,`, `;`, spaces, or newlines (empty defaults to `/agent`). Each prefix must be 2–100 characters without whitespace, control characters, colons, leading `@`, reserved commands (`/stop`, `/停止`, `/停`, `/help`, `/new`, `/main`, `/status`), or AI reply-suffix conflicts. Prefixes ending in a letter or digit require whitespace, a colon, or end-of-message after them; symbol-ending prefixes such as `>>` may precede the text directly. |
+| `allow_mention` | No | Boolean, defaults to `false` so routine `@me` mentions in group or global scopes do not accidentally trigger the full assistant. Set to `true` to also allow real structured `@me` mentions (`@all` and plain text never count; still gated by `agent_mention`). Even with `allow_mention: false`, a message combining a structured `@me` with an allowed prefix (such as `@owner /agent task`) still triggers by prefix. |
+
+Example (synthetic placeholders only):
+
+```json
+{
+  "agent_trusted_rules": [
+    {
+      "sender_id": "u_trusted_1",
+      "scope": "chat",
+      "chat_id": "c_project_group",
+      "prefixes": "/agent, >>",
+      "allow_mention": false
+    },
+    {
+      "sender_id": "u_trusted_1",
+      "scope": "dm",
+      "allow_mention": true
+    }
+  ]
+}
+```
+
+- **Union evaluation:** When multiple rules match the same `(sender_id, chat_id)`, their union applies (any matching rule's prefix or `allow_mention: true` triggers; longest prefix wins, then configured route match, then most specific scope).
+- **Precedence with `guest_dm_*`:** A message matching `agent_trusted_rules` runs as a full `/agent` turn and is not reported as a guest DM. A message that does not match (including a plain `@me` when `allow_mention` is `false` or an unallowed prefix) falls back cleanly to `guest_dm_*` when enabled, or is ignored.
+- **Safety boundaries:** System messages, bots (`sender_type != "user"` or bot/official/system chats), recalled/deleted messages, messages older than 10 minutes, history backfill, reply-suffix messages, and owner `command_hooks` are never triggered. For `dm` and `group` scopes, unknown or conflicting conversation types fail closed. Every trusted request injects an actual-requester notice into the assistant's context naming the sender, `sender_id`, matched trust scope (`chat`/`dm`/`group`/`all`), original text, and structured mentions.
 
 ## Allowlisted private-DM guests
 

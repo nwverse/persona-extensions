@@ -29,6 +29,7 @@ class ManifestTest(unittest.TestCase):
             "auto_react_emoji": "inbox",
             "agent_reply_suffix": "channel",
             "agent_mention": "channel",
+            "agent_trusted_rules": "channel",
             "guest_dm_enabled": "channel",
             "guest_dm_allowed_senders": "channel",
             "guest_dm_allowed_chats": "channel",
@@ -138,3 +139,34 @@ class ManifestTest(unittest.TestCase):
                 self.assertEqual(field["type"], "integer")
                 self.assertEqual((field["minimum"], field["maximum"], field["default"]),
                                  (minimum, maximum, default))
+
+    def test_agent_trusted_rules_matches_persona_object_list_contract(self):
+        rules = self.manifest["configuration"]["properties"]["agent_trusted_rules"]
+        self.assertEqual(rules["type"], "array")
+        self.assertEqual(rules["section"], "channel")
+        self.assertEqual(rules["default"], [])
+        self.assertEqual(rules["maxItems"], 64)
+        item = rules["items"]
+        self.assertEqual(item["type"], "object")
+        self.assertNotIn("default", item)
+        self.assertEqual(item["required"], ["sender_id", "scope"])
+        props = item["properties"]
+        self.assertEqual(set(props), {"sender_id", "scope", "chat_id", "prefixes", "allow_mention"})
+        for sub_name, sub_field in props.items():
+            with self.subTest(subfield=sub_name):
+                self.assertIn(sub_field["type"], ("string", "boolean", "integer", "number"))
+        self.assertEqual(props["sender_id"]["type"], "string")
+        self.assertEqual(props["sender_id"]["minLength"], 1)
+        self.assertEqual(props["sender_id"]["maxLength"], 200)
+        self.assertEqual([choice["const"] for choice in props["scope"]["oneOf"]], ["chat", "dm", "group", "all"])
+        self.assertEqual(props["chat_id"]["type"], "string")
+        self.assertEqual(props["chat_id"]["maxLength"], 200)
+        self.assertEqual(props["prefixes"]["type"], "string")
+        self.assertEqual(props["prefixes"]["maxLength"], 500)
+        self.assertEqual(props["allow_mention"]["type"], "boolean")
+        import sys
+        scripts_dir = Path(__file__).resolve().parents[3] / "scripts"
+        if str(scripts_dir) not in sys.path:
+            sys.path.insert(0, str(scripts_dir))
+        import config_form
+        config_form.check(self.manifest)
