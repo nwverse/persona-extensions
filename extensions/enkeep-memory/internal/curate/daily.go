@@ -463,10 +463,7 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 			}
 			if !admittedUnit && (d.Action == triage.Drop || (!modelDown && (d.Action != triage.DigestOnly || m != nil))) {
 				if recID := recordingIDOfUnit(u); recID != "" {
-					skipCur := formatRecordingSkipCursor("triage", u.EntryUpdated)
-					if skipCur == "" {
-						skipCur = firstNonEmpty(strings.TrimSpace(u.CurrRev), strings.TrimSpace(u.Meta.SourceRev))
-					}
+					skipCur := formatRecordingNonContentCursor("triage", u.EntryUpdated)
 					recResolutions = append(recResolutions, recordingDirtyResolution{
 						id:         recID,
 						reason:     "triage_skipped",
