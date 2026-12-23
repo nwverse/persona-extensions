@@ -751,6 +751,51 @@ func TestHindsightArchiveRetainRPC(t *testing.T) {
 	}
 }
 
+func TestHindsightArchiveRetainRecoversPreviousReceipt(t *testing.T) {
+	f, e := newFake(t)
+	previous := fixtureGlobalRetain("previous-archive", "PREVIOUS-PRIVATE-FIXTURE", "assistant_only")
+	next := fixtureGlobalRetain("next-archive", "NEXT-PRIVATE-FIXTURE", "assistant_only")
+	next.Source.Revision = previous.Source.Revision + 1
+	f.pauseRetain = true
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	pending, err := e.retain(ctx, previous)
+	cancel()
+	if err != nil || pending.Status != "pending" || pending.ProviderOperation == "" {
+		t.Fatalf("previous write did not leave a pending receipt: %+v %v", pending, err)
+	}
+	assertBusy := func() {
+		t.Helper()
+		if r, err := e.retain(t.Context(), next); err != errBusy {
+			t.Fatalf("next write accepted before verification: %+v %v", r, err)
+		}
+	}
+	assertBusy()
+
+	f.mu.Lock()
+	f.pauseRetain = false
+	docs := f.banks[pending.BankID].docs
+	original := docs[pending.DocumentID]
+	unverified := original
+	unverified.ContentHash = "mismatched hash"
+	docs[pending.DocumentID] = unverified
+	f.mu.Unlock()
+	assertBusy()
+	f.mu.Lock()
+	docs[pending.DocumentID] = original
+	f.mu.Unlock()
+
+	retainComplete(t, e, next)
+	recovered := retainComplete(t, e, previous)
+	if recovered.ProviderOperation != pending.ProviderOperation || recovered.Revision != previous.Source.Revision {
+		t.Fatalf("unexpected recovered receipt: %+v", recovered)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.submissions != 2 {
+		t.Fatalf("expected exactly one submission per revision, got %d", f.submissions)
+	}
+}
+
 func TestHindsightEntriesDuringPrivateRetain(t *testing.T) {
 	f, e := newFake(t)
 	retainComplete(t, e, fixtureGlobalRetain("shared", "SHARED-FIXTURE", "shared_with_workers"))

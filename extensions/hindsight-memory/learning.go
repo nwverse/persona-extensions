@@ -118,6 +118,9 @@ func (e *engine) retain(ctx context.Context, p retainRequest) (receipt, error) {
 	if err := p.validate(); err != nil {
 		return receipt{}, err
 	}
+	if !validCoordinate(p.OperationID) {
+		return receipt{}, invalid("An operation ID is required.")
+	}
 	ctx, cancel := e.deadline(ctx)
 	defer cancel()
 	b, err := e.openBank(ctx, p.partition, true)
@@ -125,6 +128,9 @@ func (e *engine) retain(ctx context.Context, p retainRequest) (receipt, error) {
 		return receipt{}, err
 	}
 	defer b.close()
+	if err := b.recoverArchiveRetain(ctx, p); err != nil {
+		return receipt{}, err
+	}
 	id := p.Source.documentID()
 	key := p.OperationID
 	p.OperationID = ""
@@ -176,13 +182,47 @@ func (e *engine) retain(ctx context.Context, p retainRequest) (receipt, error) {
 	if err != nil {
 		return b.pending("retain_operation"), nil
 	}
+	return b.finishRetain(ctx, op)
+}
+
+// The archive consumer can skip a superseded source revision while its
+// provider write completes. A later delivery can verify that previous write
+// from its persisted intent without requesting the superseded content again.
+func (b *bank) recoverArchiveRetain(ctx context.Context, next retainRequest) error {
+	in := b.state.Intent
+	main := scope{Kind: "global", ID: "main"}
+	if in == nil || in.Kind != "retain" || in.ID == next.OperationID || in.Document == nil ||
+		in.Scope != main || next.Scope != main || in.Visibility != "assistant_only" || next.Visibility != "assistant_only" ||
+		next.Source.Revision < in.Document.Source.Revision || b.state.Rebuild || !b.state.Created {
+		return nil
+	}
+	op, err := b.client.operationStatus(ctx, b.path, in.ProviderID)
+	if err != nil || op.Status != "completed" {
+		return errBusy
+	}
+	r, err := b.finishRetain(ctx, op)
+	if err != nil {
+		return err
+	}
+	if r.Status != "complete" {
+		return errBusy
+	}
+	return nil
+}
+
+func (b *bank) finishRetain(ctx context.Context, op providerOperation) (receipt, error) {
+	in := b.state.Intent
+	if in.Document == nil || in.DocumentID != in.Document.Source.documentID() {
+		return receipt{}, stateError()
+	}
+	d := *in.Document
 	if _, err := b.readDocument(ctx, d); err != nil {
 		return b.pending("document_readback"), nil
 	}
-	d.Operations = appendOperations(old.Operations, op)
-	b.state.Documents[id] = d
+	d.Operations = appendOperations(d.Operations, op)
+	b.state.Documents[in.DocumentID] = d
 	b.state.Generation++
-	return b.finish(receipt{DocumentID: id, Revision: d.Source.Revision, ProviderOperation: in.ProviderID, Verified: []string{"operation_completed", "document_readback"}})
+	return b.finish(receipt{DocumentID: in.DocumentID, Revision: d.Source.Revision, ProviderOperation: op.ID, Verified: []string{"operation_completed", "document_readback"}})
 }
 
 func appendOperations(previous []string, op providerOperation) []string {

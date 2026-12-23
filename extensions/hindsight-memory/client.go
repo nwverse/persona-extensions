@@ -250,18 +250,25 @@ type providerOperation struct {
 	} `json:"child_operations"`
 }
 
-func (c *hindsightClient) waitOperation(ctx context.Context, bankPath, id string) (providerOperation, error) {
+func (c *hindsightClient) operationStatus(ctx context.Context, bankPath, id string) (providerOperation, error) {
 	if !providerIDPattern.MatchString(id) {
 		return providerOperation{}, invalid("Missing or invalid provider operation ID.")
 	}
+	var op providerOperation
+	if err := c.request(ctx, http.MethodGet, bankPath+"/operations/"+id, nil, &op); err != nil {
+		return op, err
+	}
+	if op.ID != id {
+		return op, invalid("Hindsight returned a different operation ID.")
+	}
+	return op, nil
+}
+
+func (c *hindsightClient) waitOperation(ctx context.Context, bankPath, id string) (providerOperation, error) {
 	for {
-		var op providerOperation
-		err := c.request(ctx, http.MethodGet, bankPath+"/operations/"+id, nil, &op)
+		op, err := c.operationStatus(ctx, bankPath, id)
 		if err != nil {
 			return op, err
-		}
-		if op.ID != id {
-			return op, invalid("Hindsight returned a different operation ID.")
 		}
 		switch op.Status {
 		case "completed":

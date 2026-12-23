@@ -30,7 +30,7 @@ var authorManifest []byte
 var manifest = pluginkit.PackagedManifest(authorManifest)
 
 const extensionID = "hindsight-memory"
-const version = "0.1.7"
+const version = "0.1.8"
 
 type hostCapabilityMethod struct {
 	Contribution string `json:"contribution"`

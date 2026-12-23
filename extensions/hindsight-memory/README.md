@@ -39,6 +39,8 @@ A retention request carries text and the source's explicit classification (`cate
 
 Recall can use committed records while a retain is pending outside the query's scope or visibility. The adapter checks the ledger again after the provider responds. A pending purge, an overlapping write, or an intervening ledger generation fences the reply.
 
+If the archive moves past a source revision while Hindsight is processing its write, the next archive delivery can settle the previous receipt using the provider operation and document readback. The adapter requires both checks to pass before submitting the next write.
+
 ## Deletion and recovery boundary
 
 Hindsight 1.3.3 can retain mental-model text and its history after the source document has been deleted. The adapter keeps the affected model identities and explicitly deletes each model, requiring both the detail and history readbacks to return HTTP 404. A refresh alone is insufficient. It also verifies source facts and derived observations, erases tracked terminal provider operations, and records a source tombstone so old writes cannot revive the document.
