@@ -54,11 +54,11 @@ func newSigFilterCurator(t *testing.T, kb *recordingDirtyTestKB) (*Curator, *sto
 	cfg := Defaults()
 	cfg.Language = "en"
 	return &Curator{
-		Src:  kb,
-		St:   st,
-		Cfg:  cfg,
-		Loc:  time.UTC,
-		Now:  func() time.Time { return sigFilterTime },
+		Src: kb,
+		St:  st,
+		Cfg: cfg,
+		Loc: time.UTC,
+		Now: func() time.Time { return sigFilterTime },
 	}, st
 }
 
@@ -211,8 +211,8 @@ func TestRecordingDirtySignatureFailOpenBoundaries(t *testing.T) {
 			})),
 		},
 		{
-			name:   "recap changed",
-			prev:   sig,
+			name: "recap changed",
+			prev: sig,
 			detail: func() wire.KBDetail {
 				d := base
 				d.Recap = json.RawMessage(`{"version":2,"final":true}`)
