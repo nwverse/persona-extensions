@@ -581,7 +581,7 @@ def normalize(msg, extract_key):
         sender_type = "bot"
     else:
         sender_type = ""
-    return {
+    out = {
         "id": msg_id, "chat": str(msg.get("chat_id") or ""),
         "chat_kind": "dm" if chat_type == 1 else "group",
         "position": position, "sender": str(msg.get("from_id") or ""), "sender_type": sender_type,
@@ -591,6 +591,9 @@ def normalize(msg, extract_key):
         "recalled": bool(msg.get("is_removed")),
         "media": media, "mentions": mentions, "markdown": markdown or "",
     }
+    if chat_type not in (1, 2, 3):
+        out["chat_kind_unknown"] = True
+    return out
 
 
 def own_chat_ok(info, me):
@@ -2308,6 +2311,11 @@ def _chat_info(info):
         "last_position": int(info.get("lastMessagePosition") or 0),
         "mute": mute_state(info),
     }
+    raw_type = info.get("type")
+    if (type(raw_type) is int and raw_type == 1) or raw_type == "P2P":
+        out["kind"] = "dm"
+    elif (type(raw_type) is int and raw_type in (2, 3)) or raw_type in ("GROUP", "TOPIC_GROUP"):
+        out["kind"] = "group"
     members = _member_count(info)
     if members:
         out["members"] = members

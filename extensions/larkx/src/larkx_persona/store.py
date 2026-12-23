@@ -23,6 +23,9 @@ CREATE TABLE IF NOT EXISTS sends (key TEXT PRIMARY KEY, result TEXT, account TEX
 CREATE TABLE IF NOT EXISTS guest_requests (
   id TEXT PRIMARY KEY, chat TEXT NOT NULL, sender TEXT NOT NULL, claimed INTEGER NOT NULL DEFAULT 0,
   created_at REAL NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS trusted_requests (
+  id TEXT PRIMARY KEY, chat TEXT NOT NULL, sender TEXT NOT NULL, scope TEXT NOT NULL DEFAULT '',
+  trigger TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS command_threads (
   command_group TEXT NOT NULL, chat TEXT NOT NULL, thread TEXT NOT NULL, created_at REAL NOT NULL,
@@ -344,6 +347,7 @@ class Store:
             gone = cur.rowcount
             self._db.execute("DELETE FROM reactions WHERE id NOT IN (SELECT id FROM messages)")
             self._db.execute("DELETE FROM guest_requests WHERE id NOT IN (SELECT id FROM messages)")
+            self._db.execute("DELETE FROM trusted_requests WHERE id NOT IN (SELECT id FROM messages)")
             self._db.execute("DELETE FROM meta WHERE key GLOB 'route:*' AND substr(key, 7) NOT IN (SELECT id FROM messages)")
             self._db.commit()
             if gone > 0:
@@ -427,6 +431,17 @@ class Store:
     def mark_guest_answered(self, msg_id):
         """Marks that an answer was sent; delivery idempotency itself stays in the sends table keyed by ref."""
         self._do("UPDATE guest_requests SET claimed = 1 WHERE id = ?", msg_id)
+
+    def register_trusted_request(self, msg_id, chat, sender, scope, trigger, created_at):
+        """Records a trusted-sender full /agent request handed to the hub so channel.send can verify it across restarts."""
+        self._do(
+            "INSERT INTO trusted_requests (id, chat, sender, scope, trigger, created_at) VALUES (?, ?, ?, ?, ?, ?)"
+            " ON CONFLICT (id) DO UPDATE SET chat = excluded.chat, sender = excluded.sender,"
+            " scope = excluded.scope, trigger = excluded.trigger",
+            msg_id, chat, sender, scope, trigger, created_at)
+
+    def trusted_request(self, msg_id):
+        return self._one("SELECT * FROM trusted_requests WHERE id = ?", msg_id)
 
     def finish_send(self, key, result, *, owner=None):
         self._do("UPDATE sends SET result = ? WHERE key = ? AND owner IS ? AND result IS NULL"

@@ -54,6 +54,38 @@
     "auto_react_emoji": {
       "title": "自动回复的表情 Key",
       "description": "开启「收到私聊或 @我 时自动点表情」时使用的飞书表情 Key，默认 OK（常见如 OK、THUMBSUP、OnIt、DONE）。格式无效时回退为 OK。"
+    },
+    "agent_trusted_rules": {
+      "title": "受信任发送人规则",
+      "description": "按条配置可触发完整 /agent 助手的受信任发送人规则（最多 64 条，默认空列表）：可指定生效范围（指定会话、所有私聊、所有群聊或所有地方）、允许的触发前缀（留空默认仅 /agent；支持逗号、分号、空格或换行分隔）及是否允许结构化 @我 触发（默认关闭）。同一发送人命中当前会话的多条规则取并集生效。此项授予与本人 /agent 相同的完整助手能力，不是 guest_dm_* 隔离访客沙箱，请只授权完全信任的人；未命中的私聊消息仍按 guest_dm_* 处理。",
+      "properties": {
+        "sender_id": {
+          "title": "发送者 ID",
+          "description": "larkx 消息、larkx_members 或 larkx_search 返回的精确稳定发送者 ID（与 guest_dm_allowed_senders 一致，区分大小写，不使用显示名，不含空白或通配符）。"
+        },
+        "scope": {
+          "title": "生效范围",
+          "description": "指定会话（单个群聊或私聊）、所有私聊、所有群聊（含话题群）或所有地方；无法确认会话类型时按安全默认不放行。",
+          "choices": {
+            "chat": "指定会话",
+            "dm": "所有私聊",
+            "group": "所有群聊",
+            "all": "所有地方（私聊和群聊）"
+          }
+        },
+        "chat_id": {
+          "title": "指定会话 ID",
+          "description": "仅「生效范围」选「指定会话」时必填，填写 larkx_chats 返回的精确会话 ID（与 guest_dm_allowed_chats 一致）；选其他范围时必须留空。"
+        },
+        "prefixes": {
+          "title": "允许的触发前缀",
+          "description": "可选，留空默认仅允许 /agent；可填一个或多个前缀，用逗号、分号、空格或换行分隔。禁止空白、控制字符、冒号、@ 开头、/stop 等保留命令及回复末尾冲突。"
+        },
+        "allow_mention": {
+          "title": "允许 @我 触发",
+          "description": "默认关闭，避免在群聊或全局范围里日常 @我 误触发完整 Agent；开启后允许结构化 @我 触发（@所有人 与纯文本不算，仍受全局「@自己唤起助手」控制）。带真实 @我 + 允许前缀的消息始终按前缀正常触发。"
+        }
+      }
     }
   }
 }

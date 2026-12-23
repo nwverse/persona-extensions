@@ -15,6 +15,11 @@ import time
 from datetime import datetime, timezone
 
 from . import calendar_card, feed, outbound, transport
+from .agent_trusted import (
+    AGENT_TRUSTED_SCOPE_DM, AGENT_TRUSTED_SCOPE_GROUP,
+    classify_trusted_chat_kind, format_trusted_requester_context,
+    match_trusted_prefix, trusted_scope_rank,
+)
 from .hooks import delivery_id
 from .real import (
     HistoryUnreadableError, RateLimitedError, SendPreparationError, SendRejectedError, UploadError,
@@ -355,7 +360,8 @@ def media_ref(msg_id, key):
 
 
 class Connector:
-    def __init__(self, backend, store, hub, rules="", suffix="", prefix="", retention_days=KEEP_DAYS, command_threads=()):
+    def __init__(self, backend, store, hub, rules="", suffix="", prefix="", retention_days=KEEP_DAYS, command_threads=(),
+                 trusted_rules=()):
         self.backend = backend
         # The user's own triage rules (setting triage_rules): handed over with every inbox item, the hub uses them
         # instead of its global ones. The hub reads at most 4000 characters.
@@ -364,6 +370,7 @@ class Connector:
         # cannot accidentally trigger an agent reply.
         self.prefix = normalize_agent_prefix(prefix)
         self.command_threads = command_threads
+        self.trusted_rules = tuple(trusted_rules or ())
         self.routes = {}
         self.chat_filters = {}
         self._sending = set()
@@ -594,6 +601,7 @@ class Connector:
         """A message pushed on the long connection: kept like any other, the user's own hook command goes to their
         hook, and their own /agent to the assistant. Fetched history never does either (catch_up calls on_message), so
         a restart handles nothing twice."""
+        prior_chat = self.store.chat(m["chat"]) if m.get("chat") else None
         if self.on_message(m):
             if m.get("type") != "SYSTEM":
                 pos = int(m.get("position") or 0)
@@ -603,8 +611,8 @@ class Connector:
                     self.store.record_incoming_unread(m["chat"], pos)
                     self._maybe_auto_react(m)
             if not self._maybe_hook(m):
-                self._maybe_agent(m)
-                self._maybe_guest_dm(m)
+                if not self._maybe_agent(m, prior_chat=prior_chat):
+                    self._maybe_guest_dm(m)
 
     def _is_excluded(self, chat_id, kind=""):
         """Whether chat_id is excluded from inbox, snapshot, archive and history by privacy configuration."""
@@ -819,6 +827,17 @@ class Connector:
         if not direct:
             return source, self.prefix, self.routes.get(self.prefix.lower())
 
+    def _chat_filter_allows(self, m, entry):
+        if not self.chat_filters:
+            return True
+        kind = m.get("chat_kind") or (self.store.chat(m["chat"]) or {}).get("kind")
+        direct = str(kind or "").strip().lower() in DIRECT_KINDS
+        rule = self.chat_filters.get(("dm_chat_filters" if direct else "group_chat_filters", entry))
+        if rule is None:
+            return True
+        mode, chat_ids = rule
+        return (str(m.get("chat") or "").strip() in chat_ids) == (mode == "allowlist")
+
     def _resolve_agent_request(self, m, me):
         """Return the request, its trigger, and its custom routing rule, if any."""
         resolved = self._match_agent_request(m, me)
@@ -826,14 +845,155 @@ class Connector:
             return resolved
         _, trigger, _ = resolved
         entry = "agent" if trigger == self.prefix else "routes"
-        kind = m.get("chat_kind") or (self.store.chat(m["chat"]) or {}).get("kind")
-        direct = str(kind or "").strip().lower() in DIRECT_KINDS
-        rule = self.chat_filters.get(("dm_chat_filters" if direct else "group_chat_filters", entry))
-        if rule is not None:
-            mode, chat_ids = rule
-            if (str(m.get("chat") or "").strip() in chat_ids) != (mode == "allowlist"):
-                return None
+        if not self._chat_filter_allows(m, entry):
+            return None
         return resolved
+
+    def _trusted_sender_is_bot(self, chat_id, sender_id):
+        with self._lock:
+            cached = self._members_cache.get(chat_id)
+        if not cached:
+            return False
+        for item in cached[2]:
+            if str(item.get("id") or "") == sender_id and item.get("kind") == "bot":
+                return True
+        return False
+
+    def _trusted_route_for_prefix(self, prefix):
+        low = prefix.lower()
+        route = self.routes.get(low)
+        if route is not None:
+            return route.command, route
+        for cmd_route in self.command_threads:
+            if cmd_route.command == low:
+                return cmd_route.command, cmd_route
+        return prefix, None
+
+    def _trusted_needs_chat_kind(self, m, me, sender_rules, sources, mentioned, mentioned_text):
+        scoped = [r for r in sender_rules if r.scope in (AGENT_TRUSTED_SCOPE_DM, AGENT_TRUSTED_SCOPE_GROUP)]
+        if not scoped:
+            return False
+        for r in scoped:
+            for p in r.prefixes:
+                for source in sources:
+                    if match_trusted_prefix(source, p) is not None:
+                        return True
+            if mentioned and self.mention and r.allow_mention:
+                return True
+        return False
+
+    def _resolve_trusted_chat_kind(self, m, need_lookup, prior_chat=None):
+        chat_id = str(m.get("chat") or "")
+        chat_row = prior_chat if prior_chat is not None else (self.store.chat(chat_id) or {})
+        kind, blocked = classify_trusted_chat_kind(
+            m.get("chat_kind") or "",
+            msg_unknown=bool(m.get("chat_kind_unknown")),
+            store_kind=chat_row.get("kind") or "",
+            store_bot=bool(chat_row.get("bot")),
+        )
+        if blocked:
+            return "", True
+        if kind or not need_lookup or not self._signed_in:
+            return kind, False
+        # Message lacked a verified chat kind: query chat_info on demand, failing closed on error or conflict.
+        try:
+            info = self.backend.chat_info(chat_id) or {}
+        except Exception as e:
+            self._log("checking chat kind for trusted scope failed: %s" % type(e).__name__)
+            return "", False
+        return classify_trusted_chat_kind(
+            m.get("chat_kind") or "",
+            msg_unknown=bool(m.get("chat_kind_unknown")),
+            store_kind=chat_row.get("kind") or "",
+            store_bot=bool(chat_row.get("bot")),
+            info_kind=info.get("kind") or "",
+        )
+
+    def _resolve_trusted_agent_request(self, m, me, prior_chat=None):
+        """Match a fresh live non-owner message against agent_trusted_rules.
+
+        Returns (request, trigger, route, trusted_scope) or None. Fails closed on unknown or conflicting
+        conversation types and strictly filters system, bot, recalled, old, hook and reply-suffix messages.
+        """
+        if not me or not m or not self.trusted_rules:
+            return None
+        msg_id = str(m.get("id") or "")
+        chat_id = str(m.get("chat") or "")
+        sender_id = str(m.get("sender") or "")
+        if not msg_id or not chat_id or not sender_id or sender_id == me:
+            return None
+        if m.get("type") not in AGENT_TYPES:
+            return None
+        if m.get("recalled") or m.get("deleted"):
+            return None
+        sender_type = str(m.get("sender_type") or "").strip().lower()
+        if sender_type and sender_type != "user":
+            return None
+        if self._own_chats.get(me) == chat_id or self._trusted_sender_is_bot(chat_id, sender_id):
+            return None
+        if time.time() - (m.get("at") or 0) > AGENT_FRESH_SECONDS:
+            return None
+
+        sender_rules = [r for r in self.trusted_rules if r.sender_id == sender_id]
+        if not sender_rules:
+            return None
+        if self._is_outgoing(m) or self.store.claimed(HOOK_KEY + msg_id):
+            return None
+
+        text = m.get("text") or ""
+        sources = list(_command_texts(m))
+        mentioned_text = mention_request(text, m.get("mentions"), me)
+        mentioned = mentioned_text is not None
+        if mentioned:
+            if mentioned_text.rstrip().endswith(self.suffix):
+                return None
+            for extra in _command_texts_for(m.get("type"), mentioned_text):
+                if extra not in sources:
+                    sources.append(extra)
+
+        need_lookup = self._trusted_needs_chat_kind(m, me, sender_rules, sources, mentioned, mentioned_text)
+        chat_kind, blocked = self._resolve_trusted_chat_kind(m, need_lookup, prior_chat=prior_chat)
+        if blocked:
+            return None
+
+        matched_rules = [r for r in sender_rules if r.matches_chat(chat_id, chat_kind)]
+        if not matched_rules:
+            return None
+
+        best = None  # (len(prefix), has_route, -scope_rank, request, trigger, route, scope)
+        for r in matched_rules:
+            for p in r.prefixes:
+                for source in sources:
+                    task = match_trusted_prefix(source, p)
+                    if task is None:
+                        continue
+                    trigger, route = self._trusted_route_for_prefix(p)
+                    has_route = 1 if (route is not None and (not isinstance(route, Route) or bool(route.key))) else 0
+                    key = (len(p), has_route, -trusted_scope_rank(r.scope))
+                    if best is None or key > best[0]:
+                        best = (key, task, trigger, route, r.scope)
+                    break
+
+        if best is not None:
+            _, task, trigger, route, scope = best
+            entry = "routes" if (route is not None and (not isinstance(route, Route) or bool(route.key))) else "agent"
+            if not self._chat_filter_allows(m, entry):
+                return None
+            return task, trigger, route, scope
+
+        if mentioned and self.mention:
+            best_scope = ""
+            for r in matched_rules:
+                if not r.allow_mention:
+                    continue
+                if not best_scope or trusted_scope_rank(r.scope) < trusted_scope_rank(best_scope):
+                    best_scope = r.scope
+            if best_scope:
+                if not self._chat_filter_allows(m, "agent"):
+                    return None
+                return mentioned_text.strip(), self.prefix, self.routes.get(self.prefix.lower()), best_scope
+
+        return None
 
     def _match_agent_request(self, m, me):
         text = m.get("text") or ""
@@ -880,16 +1040,7 @@ class Connector:
                 return False
             return bool(own) and own == chat
 
-    def _maybe_agent(self, m):
-        """Hands the user's own fresh assistant command or self-mention to the hub, which puts it in the assistant's chat and
-        answers through channel.send. Someone else's request, an old one, and our own answers never count."""
-        me = self._own_fresh(m)
-        if not me:
-            return
-        resolved = self._resolve_agent_request(m, me)
-        if resolved is None:
-            return
-        request, trigger, route = resolved
+    def _dispatch_agent_request(self, m, me, request, trigger, route, *, trusted_scope=""):
         custom_thread = ack = ""
         fields = {}
         include_context = True
@@ -897,7 +1048,7 @@ class Connector:
             try:
                 if isinstance(route, Route):
                     request, reset, fields = route.parse(request)
-                    own_chat = route.scoped_dm(m) and self._is_own_chat(me, m["chat"])
+                    own_chat = (not trusted_scope) and route.scoped_dm(m) and self._is_own_chat(me, m["chat"])
                     custom_thread, ack = route.session(self.store, m, time.time(), reset, own_chat=own_chat)
                     include_context = route.options.get("include_context", True)
                 else:
@@ -906,10 +1057,43 @@ class Connector:
                     ack = route.ack_text
             except (ValueError, sqlite3.Error) as error:
                 self._log("routing %s failed: %s" % (trigger, type(error).__name__))
-                return
-        threading.Thread(target=self._hand_over, args=(m, request),
-                         kwargs={"trigger": trigger, "custom_thread": custom_thread, "ack": ack,
-                                 "fields": fields, "include_context": include_context}, daemon=True).start()
+                return False
+        if trusted_scope:
+            try:
+                self.store.register_trusted_request(
+                    m["id"], m["chat"], m["sender"], trusted_scope, trigger, m.get("at") or time.time()
+                )
+            except Exception as error:
+                self._log("recording a trusted request failed: %s" % type(error).__name__)
+                return False
+        threading.Thread(
+            target=self._hand_over, args=(m, request),
+            kwargs={"trigger": trigger, "custom_thread": custom_thread, "ack": ack,
+                    "fields": fields, "include_context": include_context,
+                    "trusted_scope": trusted_scope},
+            daemon=True,
+        ).start()
+        return True
+
+    def _maybe_agent(self, m, prior_chat=None):
+        """Hands the user's own (or an authorized trusted sender's) fresh assistant command or mention to the hub,
+        which puts it in the assistant's chat and answers through channel.send. Returns True when handled."""
+        me = self._own_fresh(m)
+        if me:
+            resolved = self._resolve_agent_request(m, me)
+            if resolved is None:
+                return False
+            request, trigger, route = resolved
+            return self._dispatch_agent_request(m, me, request, trigger, route)
+        with self._lock:
+            me = self._account_id
+        if not me:
+            return False
+        trusted = self._resolve_trusted_agent_request(m, me, prior_chat=prior_chat)
+        if trusted is None:
+            return False
+        request, trigger, route, trusted_scope = trusted
+        return self._dispatch_agent_request(m, me, request, trigger, route, trusted_scope=trusted_scope)
 
     def _guest_request(self, m, me):
         """The trigger and stripped request text from an allowed visitor, or None. The owner and their own chat never
@@ -988,20 +1172,25 @@ class Connector:
                     self._log("recording a guest request failed: %s" % type(e).__name__)
                 return
 
-    def _send_command_ack(self, m, ack):
+    def _send_command_ack(self, m, ack, account=None):
         root = (m.get("root") or "").strip()
         target = root if root not in ("", "0") and self._in_topic(m, root) else m["id"]
+        if not account:
+            with self._lock:
+                account = self._account_id
         try:
-            self._channel_out("command-ack:" + m["id"], m["chat"], ack, target, account=m["sender"], parent=m["id"])
+            self._channel_out("command-ack:" + m["id"], m["chat"], ack, target, account=account, parent=m["id"])
         except (RpcError, sqlite3.Error) as error:
             self._log("custom command acknowledgement failed: %s" % type(error).__name__)
 
-    def _hand_over(self, m, request, trigger=None, custom_thread="", ack="", fields=None, include_context=True):
+    def _hand_over(self, m, request, trigger=None, custom_thread="", ack="", fields=None, include_context=True,
+                   trusted_scope=""):
         trigger = trigger or self.prefix
         with self._lock:
             generation = self._account_gen
+            me = self._account_id
         if ack:
-            self._send_command_ack(m, ack)
+            self._send_command_ack(m, ack, account=me)
         self._react(m["id"], REACT_ON_IT)
         message = {"id": m["id"], "text": request or (AGENT_EMPTY % trigger)}
         message.update(fields or {})
@@ -1018,7 +1207,12 @@ class Connector:
         members = self._chat_member_count(m) if message.get("chat_id") else 0
         if members:
             message["chat_members"] = members
-        context = self._agent_context(m, trigger) if include_context else None
+        if include_context:
+            context = self._agent_context(m, trigger, trusted_scope=trusted_scope, generation=generation)
+        elif trusted_scope:
+            context = self._trusted_requester_notice(m, trusted_scope)
+        else:
+            context = None
         if context:
             message["forward"] = context
         parent_id = str(m.get("parent") or "").strip()
@@ -1226,10 +1420,17 @@ class Connector:
                 self._member_counts[chat_id] = (now, count)
         return count
 
-    def _agent_context(self, m, trigger=None):
+    def _trusted_requester_notice(self, m, trusted_scope):
+        stored = self.store.message(m["id"]) if m.get("id") else None
+        name = ((stored or {}).get("sender_name") or m.get("sender_name")
+                or self.store.name(str(m.get("sender") or "")) or "")
+        return format_trusted_requester_context(m, name, trusted_scope)
+
+    def _agent_context(self, m, trigger=None, *, trusted_scope="", generation=None):
         """Where the request was written, for the assistant: the chat (its name, or the other person in a direct chat),
-        its ids and kind, the group's members, and what was said there just before: inside a topic, the topic's root
-        message and the replies before the request; elsewhere, the chat's latest messages."""
+        its ids and kind, the actual requester notice when triggered by a trusted non-owner sender, the group's
+        members, and what was said there just before: inside a topic, the topic's root message and the replies before
+        the request; elsewhere, the chat's latest messages."""
         trigger = trigger or self.prefix
         chat = self.store.chat(m["chat"]) or {}
         chat_kind = chat.get("kind") or m.get("chat_kind") or "group"
@@ -1243,6 +1444,8 @@ class Connector:
         lines.append("chat_id=%s chat_kind=%s" % (m["chat"], routing.get("chat_kind") or ("direct" if chat_kind == "dm" else "group")))
         if routing.get("topic_id"):
             lines.append("topic_id=%s（话题根消息 id=%s）" % (routing["topic_id"], topic_root or routing["topic_id"]))
+        if trusted_scope:
+            lines.append(self._trusted_requester_notice(m, trusted_scope))
         head = "\n".join(lines) + "\n"
         if chat_kind == "group" and self._signed_in:
             members = self._chat_members_cached(m["chat"], limit=60)
@@ -1253,20 +1456,21 @@ class Connector:
                 tags = ["%s[%s](id=%s)" % (x["name"], "BOT" if x.get("kind") == "bot" else "成员", x["id"]) for x in shown]
                 head += "本群成员与机器人（回复中写 @显示名 可直接触发真艾特）：" + "、".join(tags) + "\n"
         if topic_root:
-            return head + self._topic_context(m, topic_root, routing["topic_id"], where, trigger)
+            return head + self._topic_context(m, topic_root, routing["topic_id"], where, trigger,
+                                              trusted_scope=trusted_scope, generation=generation)
         before = [x for x in self.store.messages(m["chat"], m.get("position") or 0, AGENT_CONTEXT_MESSAGES) if x["id"] != m["id"]]
         if not before:
             return head + "这条 %s 写在%s里。" % (trigger, where)
         return head + "这条 %s 写在%s里，之前的 %d 条消息：\n%s" % (trigger, where, len(before), "\n".join(_line(x) for x in before))
 
-    def _topic_context(self, m, root, topic, where, trigger):
+    def _topic_context(self, m, root, topic, where, trigger, *, trusted_scope="", generation=None):
         """A topic request's context: the topic's root message and the replies written in the topic before it."""
         out = "这条 %s 写在%s的一个话题里。" % (trigger, where)
         first = self._same_chat_message(m["chat"], root)
         at = m.get("at") or time.time()
         rows = self.store.topic_messages(m["chat"], root, 0, AGENT_CONTEXT_MESSAGES * 5)
         before = [x for x in rows if x["id"] not in (m["id"], root) and x["type"] != "SYSTEM" and (x["at"] or 0) <= at]
-        cards = self._read_topic_cards(m, root, topic, at)
+        cards = self._read_topic_cards(m, root, topic, at, trusted_scope=trusted_scope, generation=generation)
         if cards:
             merged = {row["id"]: row for row in before}
             for card in cards:
@@ -1286,13 +1490,18 @@ class Connector:
             out += "\n话题内在它之前没有别的消息。"
         return out
 
-    def _read_topic_cards(self, m, root, topic, before):
+    def _read_topic_cards(self, m, root, topic, before, *, trusted_scope="", generation=None):
         read = getattr(self.backend, "topic_cards", None)
         if read is None:
             return []
         # Account transitions take this lock too. Sending in the same account uses its own lock.
         with self._history_lock:
-            if not self._signed_in or m.get("sender") != self._account_id or not m.get("at"):
+            if not self._signed_in or not m.get("at"):
+                return []
+            if trusted_scope:
+                if generation is not None and self._account_gen != generation:
+                    return []
+            elif m.get("sender") != self._account_id:
                 return []
             try:
                 return read(m["chat"], root, topic, m["id"], before, AGENT_CONTEXT_MESSAGES * 2)
@@ -1326,10 +1535,12 @@ class Connector:
                 raise RpcError("访客请求与原消息不一致", CANNOT_SEND)
             return self._guest_channel_send(p, ref, text, guest, signed_in, me)
         request = self.store.message(p.get("reply_to") or "") if p.get("reply_to") else None
-        if not signed_in or request is None or request["sender"] != me:
-            # Only an answer to one of the user's own /agent goes out: nothing in a chat they did not ask in.
+        if not signed_in or request is None:
             raise RpcError("没有可以回复的 %s 消息" % self.prefix, CANNOT_SEND)
-        command, route = self._reply_route(request, me)
+        if request["sender"] == me:
+            command, route = self._reply_route(request, me)
+        else:
+            command, route = self._trusted_reply_route(request, me)
         target_root, reply_in_thread = self._reply_target(request)
         suffix = route.options.get("suffix", self.suffix).strip() if route else self.suffix
         text = raw + ("\n\n" + suffix if suffix else "")
@@ -1365,6 +1576,30 @@ class Connector:
             if command is not None:
                 return command, None
         raise RpcError("没有可以回复的 %s 消息" % self.prefix, CANNOT_SEND)
+
+    def _trusted_reply_route(self, request, me):
+        trusted = self.store.trusted_request(request["id"])
+        if (trusted is None or trusted["chat"] != request["chat"] or trusted["sender"] != request["sender"]
+                or request["sender"] == me or request.get("recalled")):
+            raise RpcError("没有可以回复的 %s 消息" % self.prefix, CANNOT_SEND)
+        trigger = trusted.get("trigger") or self.prefix
+        rule = self.routes.get(trigger.lower()) if self.routes else None
+        command_text = request.get("text") or ""
+        sources = list(_command_texts(request))
+        mentioned = mention_request(command_text, request.get("mentions"), me)
+        if mentioned is not None:
+            for extra in _command_texts_for(request.get("type"), mentioned):
+                if extra not in sources:
+                    sources.append(extra)
+        for source in sources:
+            matched = match_trusted_prefix(source, trigger)
+            if matched is not None:
+                command_text = matched
+                break
+        else:
+            if mentioned is not None:
+                command_text = mentioned.strip()
+        return command_text, rule if isinstance(rule, Route) else None
 
     def _reply_target(self, request):
         existing_root = (request.get("root") or "").strip()
@@ -3793,15 +4028,20 @@ def _post_echo_texts(post):
     return out
 
 
-def _command_texts(m):
-    """Where a command may start in m: its text, and for rich text also the body under its title line."""
-    text = m.get("text") or ""
+def _command_texts_for(msg_type, text):
+    """Where a command may start in text: itself, and for rich text also the body under its title line."""
+    text = text or ""
     out = [text]
-    if m.get("type") == "POST":
+    if msg_type == "POST":
         first, newline, body = text.lstrip().partition("\n")
         if newline and (first == "[富文本]" or first.startswith("[富文本] ")):
             out.append(body)
     return out
+
+
+def _command_texts(m):
+    """Where a command may start in m: its text, and for rich text also the body under its title line."""
+    return _command_texts_for(m.get("type"), m.get("text") or "")
 
 
 def _hook_message(m):

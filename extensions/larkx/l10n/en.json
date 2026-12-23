@@ -54,6 +54,38 @@
     "auto_react_emoji": {
       "title": "Auto-reaction emoji key",
       "description": "Feishu reaction key used when auto-react is enabled (default OK, e.g. OK, THUMBSUP, OnIt, DONE). Invalid keys fall back to OK."
+    },
+    "agent_trusted_rules": {
+      "title": "Trusted sender rules",
+      "description": "Up to 64 structured rules authorizing trusted non-owner senders to invoke the full /agent assistant (default empty). Each rule sets a scope (exact chat, all direct chats, all groups, or all chats), allowed trigger prefixes (empty defaults to /agent; separate multiple prefixes with commas, semicolons, spaces or newlines), and whether structured @me mentions may trigger (default off). Multiple rules matching the same sender and chat apply by union. Security notice: this grants the same full assistant capabilities and context as your own /agent, not the isolated guest_dm_* sandbox—only authorize people you fully trust. Non-matching DMs continue to fall back to guest_dm_* unchanged.",
+      "properties": {
+        "sender_id": {
+          "title": "Sender ID",
+          "description": "Exact, case-sensitive stable sender ID from larkx messages, larkx_members, or larkx_search (same ID format as guest_dm_allowed_senders; no display names, whitespace or wildcards)."
+        },
+        "scope": {
+          "title": "Scope",
+          "description": "Single chat (exact chat_id), all direct chats (dm), all group/topic chats (group), or all chats (all). Fails closed when conversation type cannot be verified.",
+          "choices": {
+            "chat": "Specific chat",
+            "dm": "All direct chats",
+            "group": "All group chats",
+            "all": "Everywhere (DMs and groups)"
+          }
+        },
+        "chat_id": {
+          "title": "Specific chat ID",
+          "description": "Required only when Scope is Specific chat: exact chat ID from larkx_chats (same ID format as guest_dm_allowed_chats). Must stay empty for dm, group, or all."
+        },
+        "prefixes": {
+          "title": "Allowed trigger prefixes",
+          "description": "Optional; empty defaults to /agent only. Specify one or more prefixes separated by commas, semicolons, spaces or newlines (e.g. /agent, >>). Each prefix must be 2–100 characters without whitespace, control chars, colons, leading @, reserved commands (/stop, /help, /new, /main, /status), or reply-suffix conflicts."
+        },
+        "allow_mention": {
+          "title": "Allow @me trigger",
+          "description": "Off by default so routine @me mentions in groups or global scopes do not trigger the full assistant. Turn on to allow real structured @me mentions (@all and plain text do not count; still gated by agent_mention). Messages combining a structured @me with an allowed prefix (e.g. @me /agent ...) still trigger by prefix."
+        }
+      }
     }
   }
 }
