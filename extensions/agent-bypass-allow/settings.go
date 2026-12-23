@@ -235,6 +235,11 @@ func editSettings(path string, create bool, edit func(top *jsonObject) (bool, er
 		return false, errSettingsWrite
 	}
 	out.WriteByte('\n')
+	// Callers can report a semantic change even when the ordered document serializes back to the original bytes.
+	// In that case a backup and atomic replacement would still change the file identity watched by Codex.
+	if bytes.Equal(out.Bytes(), orig) {
+		return false, nil
+	}
 	mode := os.FileMode(0o600)
 	if st, err := os.Stat(path); err == nil {
 		mode = st.Mode().Perm()
