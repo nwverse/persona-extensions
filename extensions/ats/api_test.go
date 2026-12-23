@@ -892,11 +892,10 @@ func TestGateAsksBeforeQueueingAndRefusesTheRest(t *testing.T) {
 }
 
 func TestGateScriptUsesBaseOrUnixSocketFallback(t *testing.T) {
-	var gotAuth, gotMethod, gotPath string
+	type capturedRequest struct{ auth, method, path string }
+	requests := make(chan capturedRequest, 2)
 	mux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotAuth = r.Header.Get("Authorization")
-		gotMethod = r.Method
-		gotPath = r.URL.RequestURI()
+		requests <- capturedRequest{auth: r.Header.Get("Authorization"), method: r.Method, path: r.URL.RequestURI()}
 		_, _ = io.WriteString(w, `{"ok":true}`)
 	})
 
@@ -909,8 +908,9 @@ func TestGateScriptUsesBaseOrUnixSocketFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("api.sh with ATS_BASE failed: %v\n%s", err, out)
 	}
-	if gotMethod != "GET" || gotPath != "/tasks" || gotAuth != "" {
-		t.Fatalf("base call got method=%q path=%q auth=%q", gotMethod, gotPath, gotAuth)
+	got := <-requests
+	if got.method != "GET" || got.path != "/tasks" || got.auth != "" {
+		t.Fatalf("base call got method=%q path=%q auth=%q", got.method, got.path, got.auth)
 	}
 
 	sockDir, err := os.MkdirTemp("/tmp", "ats-sock-*")
@@ -933,8 +933,9 @@ func TestGateScriptUsesBaseOrUnixSocketFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("api.sh with ATS_SOCKET failed: %v\n%s", err, out)
 	}
-	if gotMethod != "GET" || gotPath != "/tasks?limit=1" || gotAuth != "Bearer secret-tok" {
-		t.Fatalf("socket call got method=%q path=%q auth=%q", gotMethod, gotPath, gotAuth)
+	got = <-requests
+	if got.method != "GET" || got.path != "/tasks?limit=1" || got.auth != "Bearer secret-tok" {
+		t.Fatalf("socket call got method=%q path=%q auth=%q", got.method, got.path, got.auth)
 	}
 }
 
