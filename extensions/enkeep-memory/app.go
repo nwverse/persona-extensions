@@ -1561,6 +1561,13 @@ func (a *app) tick(ctx context.Context) {
 			return
 		}
 	}
+	// A scheduled daily pass suspended on host pressure is still owed after midnight.
+	for _, day := range a.owedDays() {
+		if day != yesterday && !a.attempted(day) && !a.pressureHeld(tickCtx, day, nowFn()) {
+			a.startPass(ctx, "daily", day)
+			return
+		}
+	}
 	// The weekly pass, once due, goes before the reruns (reruns are the low-priority queue; a long
 	// backfill must not hold the week's consolidation back). If weekly-checkpoint.json still exists for lastWeek
 	// (e.g. crash between S11 and S12c), weeklyDone stays false even though S11 wrote Runs, guaranteeing S12 resumes.
@@ -2142,7 +2149,7 @@ func (a *app) start(ctx context.Context, kind, period string) bool {
 			}
 			if errors.Is(err, pressure.ErrSuspended) {
 				// The host stayed under high pressure: not a try and not a failure; the tick runs it again later.
-				a.suspendLocked(kind, period, nowFn())
+				a.suspendLocked(kind, period, nowFn(), scheduledDaily)
 				err = nil
 			} else if rawErr == nil {
 				delete(a.suspended, triedKey(kind, period))

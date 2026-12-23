@@ -64,7 +64,7 @@ func TestTickRunsASuspendedDailyAgainOnceThePressureFalls(t *testing.T) {
 	a.mu.Lock()
 	held, lastErr := a.suspended[day], a.lastErr
 	a.mu.Unlock()
-	if held.wait != suspendCoolOff || lastErr != "" || a.attempted(day) {
+	if !held.owed || held.wait != suspendCoolOff || lastErr != "" || a.attempted(day) {
 		t.Fatalf("after the suspension: held=%+v lastErr=%q attempted=%v", held, lastErr, a.attempted(day))
 	}
 	if _, failures, ok := a.dailyBackoffUntil(day); ok {
@@ -100,6 +100,31 @@ func TestTickRunsASuspendedDailyAgainOnceThePressureFalls(t *testing.T) {
 	}
 }
 
+// Past midnight a suspended scheduled day is no longer yesterday: the tick still runs it. A suspended rerun is left to
+// its own queue.
+func TestTickRunsAnOwedDayAfterMidnight(t *testing.T) {
+	a, _ := toolApp(t)
+	now := time.Date(2026, 12, 8, 0, 10, 0, 0, time.UTC)
+	a.c.Now = func() time.Time { return now }
+	a.c.Cfg.DailyAt, a.c.Cfg.WeeklyAt, a.c.Cfg.FastMinutes, a.c.Cfg.BackfillDays, a.c.Cfg.RerunRange = "03:30", "", 0, 0, ""
+	a.hubLoc = time.UTC
+	a.c.Pressure = &switchPressure{}
+	var starts []string
+	a.startPassForTest = func(_ context.Context, kind, period string) bool {
+		starts = append(starts, kind+" "+period)
+		return true
+	}
+	a.mu.Lock()
+	a.suspendLocked("daily", "2026-12-05", now.Add(-time.Hour), false)
+	a.suspendLocked("daily", "2026-12-06", now.Add(-time.Hour), true)
+	a.suspendLocked("daily", "2026-12-06", now.Add(-time.Hour), false) // suspended again on a later run: still owed
+	a.mu.Unlock()
+	a.tick(t.Context())
+	if len(starts) != 1 || starts[0] != "daily 2026-12-06" {
+		t.Fatalf("starts = %v", starts)
+	}
+}
+
 func TestSuspensionCoolOffDoublesUpToItsBound(t *testing.T) {
 	a := newApp()
 	now := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
@@ -107,7 +132,7 @@ func TestSuspensionCoolOffDoublesUpToItsBound(t *testing.T) {
 	defer a.mu.Unlock()
 	a.tried = []string{"2026-12-06", "backfill@2026-12-01"}
 	for _, want := range []time.Duration{1, 2, 4, 8, 15, 15} {
-		a.suspendLocked("daily", "2026-12-06", now)
+		a.suspendLocked("daily", "2026-12-06", now, false)
 		if got := a.suspended["2026-12-06"]; got.wait != want*time.Minute || !got.next.Equal(now.Add(got.wait)) {
 			t.Fatalf("cool-off = %+v, want %d min", got, want)
 		}
