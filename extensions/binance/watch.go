@@ -187,6 +187,10 @@ func (a *app) ownOrderRecently(mkt, symbol string, now time.Time) bool {
 // followOrders reads the status of the extension's open orders and tells fills and rejections.
 func (a *app) followOrders(ctx context.Context, now time.Time) {
 	for _, o := range a.ledger.snapshot().Placed {
+		if o.Algo {
+			a.followAlgoOrder(ctx, o, now)
+			continue
+		}
 		if o.Status == "PENDING_SUBMIT" && now.Sub(o.At) < time.Minute {
 			continue
 		}
@@ -252,6 +256,41 @@ func (a *app) followOrders(ctx context.Context, now time.Time) {
 		case "REJECTED", "EXPIRED", "EXPIRED_IN_MATCH":
 			a.raise(event{Thread: "order:" + o.key(), Kind: "order_rejected", Tier: "action", Push: "active", At: now, Title: title, Body: body})
 		}
+	}
+}
+
+func (a *app) followAlgoOrder(ctx context.Context, o placedOrder, now time.Time) {
+	if !o.open() || now.Sub(o.At) > 30*24*time.Hour {
+		return
+	}
+	st, err := a.queryAlgoOrder(ctx, o.Symbol, o.AlgoID, o.ClientID)
+	if err != nil {
+		a.record(err)
+		return
+	}
+	if st.AlgoID <= 0 || st.Symbol != o.Symbol {
+		a.record(errors.New("Binance algorithm order response has no matching order"))
+		return
+	}
+	if st.AlgoStatus == o.Status && st.AlgoID == o.AlgoID && st.TriggerTime == 0 {
+		return
+	}
+	_ = a.ledger.update(func(s *ledgerState) error {
+		for i := range s.Placed {
+			p := &s.Placed[i]
+			if p.Algo && p.Symbol == o.Symbol && ((o.AlgoID > 0 && p.AlgoID == o.AlgoID) || (o.ClientID != "" && p.ClientID == o.ClientID)) {
+				p.AlgoID, p.Status, p.Executed = st.AlgoID, st.AlgoStatus, firstOf(st.ActualQty, p.Executed)
+			}
+		}
+		return nil
+	})
+	title := fmt.Sprintf("%s %s 保护单 %s", marketName(o.Market), o.Symbol, st.AlgoStatus)
+	body := fmt.Sprintf("算法单 #%d，类型 %s，触发价 %s，实际订单 %s。", st.AlgoID, st.OrderType, st.TriggerPrice, firstOf(st.ActualOrderID, "-"))
+	switch st.AlgoStatus {
+	case "TRIGGERED", "FINISHED":
+		a.raise(event{Thread: "order:" + o.key(), Kind: "order_filled", Tier: "fyi", Push: "active", At: now, Title: title, Body: body})
+	case "CANCELED", "EXPIRED", "REJECTED":
+		a.raise(event{Thread: "order:" + o.key(), Kind: "order_rejected", Tier: "action", Push: "active", At: now, Title: title, Body: body})
 	}
 }
 
