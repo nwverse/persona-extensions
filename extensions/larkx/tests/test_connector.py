@@ -39,6 +39,20 @@ class Expired(Exception):
     pass
 
 
+class HTTPReactionError(Exception):
+    def __init__(self, status_code=None, status=None, code=None, response=None):
+        super().__init__("reaction request failed")
+        self.status_code = status_code
+        self.status = status
+        self.code = code
+        self.response = response
+
+
+class ReactionResponse:
+    def __init__(self, status_code):
+        self.status_code = status_code
+
+
 class Backend:
     Expired = Expired
 
@@ -153,6 +167,7 @@ class Hub:
         self.saved = None
         self.deleted = False
         self.events = []
+        self.logs = []
 
     def call(self, method, params):
         if method.endswith("load"):
@@ -168,7 +183,7 @@ class Hub:
         self.events.append((event, params))
 
     def log(self, line):
-        pass
+        self.logs.append(line)
 
 
 def message(msg_id, chat, position, sender="u_a", text="你好", kind="dm", at_me=False, msg_type="TEXT", at=None, root="", parent="", media=None, in_topic=False):
@@ -416,6 +431,129 @@ class ConnectorTest(unittest.TestCase):
         self.backend.reaction_error = None
         self.backend.owner_reacted["m1"] = ["OK"]
         self.assertEqual(self.thing("c1")["owner_response"]["on"], "m1")
+
+    def test_recoverable_reaction_failures_back_off_with_a_cap(self):
+        self.sign_in()
+        self.c.on_message(message("m1", "c1", 1))
+        self.backend.reaction_error = HTTPReactionError(status_code=503)
+        start = time.time()
+        for offset in (0, 30, 90, 210, 510):
+            with mock.patch("larkx_persona.connector.time.time", return_value=start + offset):
+                self.c.inbox_collect({})
+        self.assertEqual(len(self.backend.reaction_lookups), 5)
+        with mock.patch("larkx_persona.connector.time.time", return_value=start + 809):
+            self.c.inbox_collect({})
+        self.assertEqual(len(self.backend.reaction_lookups), 5)
+        with mock.patch("larkx_persona.connector.time.time", return_value=start + 810):
+            self.c.inbox_collect({})
+        self.assertEqual(len(self.backend.reaction_lookups), 6)
+        self.assertIn("status=503 category=recoverable error=HTTPReactionError retry_in=30s", self.hub.logs[0])
+        self.assertIn("retry_in=300s suppressed=3", self.hub.logs[1])
+
+    def test_429_and_network_reaction_failures_are_recoverable(self):
+        self.sign_in()
+        self.c.on_message(message("m1", "c1", 1))
+        start = time.time()
+        self.backend.reaction_error = HTTPReactionError(status=429)
+        with mock.patch("larkx_persona.connector.time.time", return_value=start):
+            self.c.inbox_collect({})
+        with mock.patch("larkx_persona.connector.time.time", return_value=start + 29):
+            self.c.inbox_collect({})
+        self.assertEqual(len(self.backend.reaction_lookups), 1)
+        self.assertIn("status=429 category=recoverable", self.hub.logs[0])
+        # A timeout or subclassed connection error without HTTP status also backs off as recoverable.
+        self.backend.reaction_error = TimeoutError("timed out")
+        with mock.patch("larkx_persona.connector.time.time", return_value=start + 30):
+            self.c.inbox_collect({})
+        with mock.patch("larkx_persona.connector.time.time", return_value=start + 59):
+            self.c.inbox_collect({})
+        self.assertEqual(len(self.backend.reaction_lookups), 2)
+        self.assertIn("status=unknown category=recoverable error=TimeoutError retry_in=30s", self.hub.logs[-1])
+
+    def test_auth_reaction_failures_pause_until_login_changes(self):
+        self.sign_in()
+        self.c.on_message(message("m1", "c1", 1))
+        start = time.time()
+        self.backend.reaction_error = HTTPReactionError(code=401)
+        with mock.patch("larkx_persona.connector.time.time", return_value=start):
+            self.c.inbox_collect({})
+        with mock.patch("larkx_persona.connector.time.time", return_value=start + 1799):
+            self.c.inbox_collect({})
+        self.assertEqual(len(self.backend.reaction_lookups), 1)
+        self.c.logout({})
+        self.backend.reaction_error = HTTPReactionError(response=ReactionResponse(403))
+        self.sign_in()
+        with mock.patch("larkx_persona.connector.time.time", return_value=start + 1):
+            self.c.inbox_collect({})
+        self.assertEqual(len(self.backend.reaction_lookups), 2)
+        self.assertIn("status=401 category=auth", self.hub.logs[0])
+        self.assertIn("retry_in=1800s", self.hub.logs[0])
+        self.assertIn("status=403 category=auth", self.hub.logs[1])
+        # Refreshing credentials clears the cooldown without requiring a full logout/login cycle.
+        self.c._save_credentials({"token": "refreshed"})
+        self.backend.reaction_error = Expired("session expired")
+        with mock.patch("larkx_persona.connector.time.time", return_value=start + 2):
+            self.c.inbox_collect({})
+        self.assertEqual(len(self.backend.reaction_lookups), 3)
+        self.assertIn("status=unknown category=auth error=Expired retry_in=1800s", self.hub.logs[-1])
+
+    def test_non_recoverable_client_errors_pause_until_cooldown_expires(self):
+        self.sign_in()
+        self.c.on_message(message("m1", "c1", 1))
+        start = time.time()
+        self.backend.reaction_error = HTTPReactionError(status_code=404)
+        with mock.patch("larkx_persona.connector.time.time", return_value=start):
+            self.c.inbox_collect({})
+        with mock.patch("larkx_persona.connector.time.time", return_value=start + 1799):
+            self.c.inbox_collect({})
+        self.assertEqual(len(self.backend.reaction_lookups), 1)
+        self.assertIn("status=404 category=non-recoverable", self.hub.logs[0])
+        self.assertIn("retry_in=1800s", self.hub.logs[0])
+        self.backend.reaction_error = HTTPReactionError(status_code=400)
+        with mock.patch("larkx_persona.connector.time.time", return_value=start + 1800):
+            self.c.inbox_collect({})
+        self.assertEqual(len(self.backend.reaction_lookups), 2)
+        self.assertIn("status=400 category=non-recoverable", self.hub.logs[1])
+
+    def test_reaction_failure_logs_are_merged_and_success_reports_recovery(self):
+        self.sign_in()
+        self.c.on_message(message("m1", "c1", 1))
+        start = time.time()
+        self.backend.reaction_error = HTTPReactionError(status=502)
+        with mock.patch("larkx_persona.connector.time.time", return_value=start):
+            self.c.inbox_collect({})
+        with mock.patch("larkx_persona.connector.time.time", return_value=start + 30):
+            self.c.inbox_collect({})
+        self.assertEqual(len(self.hub.logs), 1)
+        self.backend.reaction_error = None
+        self.backend.owner_reacted["m1"] = ["OK"]
+        with mock.patch("larkx_persona.connector.time.time", return_value=start + 90):
+            thing = self.thing("c1")
+        self.assertEqual(len(self.backend.reaction_lookups), 3)
+        self.assertEqual(thing["owner_response"]["on"], "m1")
+        self.assertIn("recovered", self.hub.logs[-1])
+        self.assertIn("suppressed=1", self.hub.logs[-1])
+        self.assertIsNone(self.c._reaction_failure)
+
+    def test_reaction_error_status_falls_back_to_unknown_and_backs_off_when_repeated(self):
+        self.sign_in()
+        self.c.on_message(message("m1", "c1", 1))
+        start = time.time()
+        self.backend.reaction_error = RuntimeError("gateway")
+        with mock.patch("larkx_persona.connector.time.time", return_value=start):
+            self.c.inbox_collect({})
+        self.assertIn("status=unknown category=unknown error=RuntimeError", self.hub.logs[0])
+        # Second consecutive unknown error happens immediately (legacy compatibility) and then triggers backoff.
+        with mock.patch("larkx_persona.connector.time.time", return_value=start):
+            self.c.inbox_collect({})
+        self.assertEqual(len(self.backend.reaction_lookups), 2)
+        self.assertEqual(len(self.hub.logs), 1)
+        with mock.patch("larkx_persona.connector.time.time", return_value=start + 29):
+            self.c.inbox_collect({})
+        self.assertEqual(len(self.backend.reaction_lookups), 2)
+        with mock.patch("larkx_persona.connector.time.time", return_value=start + 30):
+            self.c.inbox_collect({})
+        self.assertEqual(len(self.backend.reaction_lookups), 3)
 
     def test_reaction_reads_are_bounded_per_poll(self):
         self.sign_in()

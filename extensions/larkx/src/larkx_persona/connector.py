@@ -1,12 +1,14 @@
 """The connector: every connector.* method of the protocol (docs/connector-protocol.md), over a backend. It knows nothing of
 LarkAgentX, so the whole of it runs against a fixture backend in the tests."""
 import base64
+import errno
 import hashlib
 import json
 import os
 import queue
 import re
 import secrets
+import socket
 import sqlite3
 import threading
 import time
@@ -38,6 +40,12 @@ REACTION_LOOKUP_MOST = 20
 REACTION_REFRESH_SECONDS = 120
 REACTION_OLD_SECONDS = 6 * 3600  # a message older than this is read again only every REACTION_OLD_REFRESH_SECONDS
 REACTION_OLD_REFRESH_SECONDS = 1800
+REACTION_RETRY_BACKOFF = (30, 60, 120, 300)
+REACTION_NON_RECOVERABLE_COOLDOWN = 30 * 60
+REACTION_ERROR_LOG_WINDOW = 5 * 60
+REACTION_NETWORK_ERRNOS = frozenset((errno.ECONNABORTED, errno.ECONNREFUSED, errno.ECONNRESET,
+                                    errno.EHOSTDOWN, errno.EHOSTUNREACH, errno.ENETDOWN,
+                                    errno.ENETRESET, errno.ENETUNREACH, errno.EPIPE, errno.ETIMEDOUT))
 REACTION_KINDS = ("dm", "mention")  # conversations that can ask the user something; plain group topics never do
 # The user's own reply handed to the hub as evidence, cut to this many characters.
 OWNER_REPLY_MOST = 1000
@@ -285,6 +293,63 @@ def _parse_float(value):
         return 0.0
 
 
+def _reaction_status(error):
+    """Read a useful HTTP status from common client error shapes without importing its optional dependency."""
+    seen = set()
+    current = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        for source in (current, getattr(current, "response", None)):
+            if source is None:
+                continue
+            for name in ("status_code", "status", "code"):
+                value = getattr(source, name, None)
+                if isinstance(value, bool) or callable(value):
+                    continue
+                try:
+                    value = int(value)
+                except (TypeError, ValueError):
+                    continue
+                if 100 <= value <= 599:
+                    return value
+        current = getattr(current, "__cause__", None) or getattr(current, "__context__", None)
+    return None
+
+
+def _reaction_error_kind(error, expired_type=None):
+    status = _reaction_status(error)
+    if status == 429 or (status is not None and status >= 500):
+        return status, "recoverable"
+    if status in (401, 403):
+        return status, "auth"
+    if status is not None and 400 <= status < 500:
+        return status, "non-recoverable"
+    seen = set()
+    current = error
+    recoverable = False
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if expired_type is not None and isinstance(current, expired_type):
+            return status, "auth"
+        mro_names = [cls.__name__.lower() for cls in type(current).__mro__]
+        if any(name == "authexpired" for name in mro_names):
+            return status, "auth"
+        if isinstance(current, (TimeoutError, socket.timeout, socket.gaierror, ConnectionError)):
+            recoverable = True
+        elif isinstance(current, OSError) and current.errno in REACTION_NETWORK_ERRNOS:
+            recoverable = True
+        elif any(
+            word in name
+            for name in mro_names
+            for word in ("timeout", "connectionerror", "connecterror", "networkerror", "ratelimitederror", "ratelimiterror")
+        ):
+            recoverable = True
+        current = getattr(current, "__cause__", None) or getattr(current, "__context__", None)
+    if recoverable:
+        return status, "recoverable"
+    return status, "unknown"
+
+
 def media_ref(msg_id, key):
     return "m:%s:%s" % (msg_id, key)
 
@@ -365,6 +430,7 @@ class Connector:
         # with the roster cache and guarded by the same _account_gen.
         self._member_counts = {}
         self._account_gen = 0
+        self._reaction_failure = None
         self._recent_history = {}
         self._unreachable = False
         self._last_event = 0.0
@@ -465,6 +531,8 @@ class Connector:
     def _save_credentials(self, saved):
         data = base64.b64encode(json.dumps(saved).encode()).decode()
         self.hub.call(SECRETS + "save", {"contribution": ID, "data": data})
+        with self._lock:
+            self._reaction_failure = None
 
     def _begin(self, account):
         """Signed in as account: starts listening."""
@@ -477,6 +545,7 @@ class Connector:
             self._members_cache = {}
             self._member_counts = {}
             self._account_gen += 1
+            self._reaction_failure = None
         if self.messaging and not self.store.get_meta("messaging_owner"):
             self.store.set_meta("messaging_owner", self._account_id)
         self._stop.set()
@@ -587,6 +656,7 @@ class Connector:
             if state == "expired":
                 self._signed_in = False
                 self._expired = True
+                self._reaction_failure = None
         self._linked.set()
         if state == "up":
             with self._worker_lock:
@@ -2661,7 +2731,8 @@ class Connector:
         """Hands the user's own reaction on a conversation's unanswered messages to the hub as evidence (owner_response):
         the newest such message's. Only direct chats and conversations that mention the user are asked about. Reads come
         from the store, refreshed when stale (older messages less often), in one bounded request per poll that takes the
-        longest unread first; a failed request counts as no reaction this poll and is tried again on the next."""
+        longest unread first. Failed requests are classified and cooled down so a broken upstream does not get queried on
+        every inbox poll."""
         ids = [m["id"] for _, msgs in asking for m in msgs]
         if not ids:
             return
@@ -2679,16 +2750,74 @@ class Connector:
             # request per poll then reaches every candidate in turn instead of the same first ones each time.
             stale.sort(key=lambda i: (known.get(i, ([], 0))[1], -sent[i]))
             stale = stale[:REACTION_LOOKUP_MOST]
-            try:
-                read = lookup(stale) or {}
-                for i in stale:
-                    types = [str(t) for t in read.get(i) or [] if t]
-                    self.store.set_owner_reactions(i, types, now)
-                    known[i] = (types, now)
-            except Exception as e:
-                self._log("reading your reactions failed: %s" % type(e).__name__)
+            with self._lock:
+                gen = self._account_gen
+                failure = self._reaction_failure
+                if failure and failure["generation"] != gen:
+                    self._reaction_failure = None
+                    failure = None
+            if failure and now < failure["next_at"]:
                 for i in stale:
                     known.pop(i, None)
+            else:
+                try:
+                    read = lookup(stale) or {}
+                    for i in stale:
+                        types = [str(t) for t in read.get(i) or [] if t]
+                        self.store.set_owner_reactions(i, types, now)
+                        known[i] = (types, now)
+                    suppressed = None
+                    with self._lock:
+                        if self._account_gen == gen:
+                            if failure and failure["suppressed"]:
+                                suppressed = (failure["status"] or "unknown", failure["category"], failure["suppressed"])
+                            self._reaction_failure = None
+                    if suppressed:
+                        self._log("reading your reactions recovered: status=%s category=%s suppressed=%d" % suppressed)
+                except Exception as e:
+                    status, category = _reaction_error_kind(e, getattr(self.backend, "Expired", None))
+                    status_label = status or "unknown"
+                    prev_summary = None
+                    log_line = None
+                    with self._lock:
+                        if self._account_gen == gen:
+                            current = self._reaction_failure
+                            if current and current["generation"] != gen:
+                                current = None
+                            same = (current and current["status"] == status and current["category"] == category)
+                            if not same:
+                                if current and current["suppressed"]:
+                                    prev_summary = (current["status"] or "unknown", current["category"], current["suppressed"])
+                                current = {"generation": gen, "status": status, "category": category,
+                                           "failures": 0, "next_at": now, "last_log_at": None, "suppressed": 0}
+                            current["failures"] += 1
+                            if category == "recoverable":
+                                delay = REACTION_RETRY_BACKOFF[min(current["failures"] - 1, len(REACTION_RETRY_BACKOFF) - 1)]
+                            elif category == "unknown":
+                                # Allow one immediate retry for an unclassified exception to preserve existing behavior,
+                                # then back off like a recoverable failure if it keeps repeating.
+                                delay = 0 if current["failures"] == 1 else REACTION_RETRY_BACKOFF[
+                                    min(current["failures"] - 2, len(REACTION_RETRY_BACKOFF) - 1)
+                                ]
+                            else:
+                                delay = REACTION_NON_RECOVERABLE_COOLDOWN
+                            current["next_at"] = now + delay
+                            if current["last_log_at"] is not None and now - current["last_log_at"] < REACTION_ERROR_LOG_WINDOW:
+                                current["suppressed"] += 1
+                            else:
+                                retry_part = " retry_in=%ds" % delay if delay else ""
+                                suffix = " suppressed=%d" % current["suppressed"] if current["suppressed"] else ""
+                                log_line = "reading your reactions failed: status=%s category=%s error=%s%s%s" % (
+                                    status_label, category, type(e).__name__, retry_part, suffix)
+                                current["suppressed"] = 0
+                                current["last_log_at"] = now
+                            self._reaction_failure = current
+                    if prev_summary:
+                        self._log("reading your reactions failed: status=%s category=%s suppressed=%d" % prev_summary)
+                    if log_line:
+                        self._log(log_line)
+                    for i in stale:
+                        known.pop(i, None)
         else:
             for i in stale:
                 known.pop(i, None)
@@ -3490,6 +3619,7 @@ class Connector:
                 self._member_counts = {}
                 self._history_chats_synced_at = 0.0
                 self._account_gen += 1
+                self._reaction_failure = None
         return {}
 
 
