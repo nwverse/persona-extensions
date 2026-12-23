@@ -228,6 +228,10 @@ func TestProtectionPlaceListCancelStopAndTakeProfit(t *testing.T) {
 			t.Fatalf("successful cancel left ledger status %q", order.Status)
 		}
 	}
+	a.followOrders(context.Background(), time.Now())
+	if things := a.inbox.collect(""); len(things) != 0 {
+		t.Fatalf("user-initiated cancel produced an unnecessary notification: %+v", things)
+	}
 	if f.seen("POST fapi.binance.com /fapi/v1/algoOrder") != 2 || f.seen("DELETE fapi.binance.com /fapi/v1/algoOrder") != 1 {
 		t.Fatalf("protection writes = post %d delete %d", f.seen("POST fapi.binance.com /fapi/v1/algoOrder"), f.seen("DELETE fapi.binance.com /fapi/v1/algoOrder"))
 	}
