@@ -25,7 +25,7 @@ MIN_TRUSTED_PREFIX_LEN = 2
 MAX_TRUSTED_PREFIX_LEN = 100
 
 AGENT_TRUSTED_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]+$")
-TRUSTED_RULE_FIELDS = frozenset(("sender_id", "scope", "chat_id", "prefixes", "allow_mention"))
+TRUSTED_RULE_FIELDS = frozenset(("sender_id", "scope", "chat_id", "prefixes", "allow_mention", "require_mention"))
 STOP_COMMANDS = ("/stop", "/停止", "/停")
 RESERVED_TRUSTED_PREFIXES = frozenset(("/stop", "/停止", "/停", "/help", "/new", "/main", "/status"))
 DIRECT_CHAT_KINDS = frozenset(("dm", "direct", "p2p"))
@@ -42,6 +42,7 @@ class TrustedRule:
     chat_id: str = ""
     prefixes: tuple = (DEFAULT_TRUSTED_PREFIX,)
     allow_mention: bool = False
+    require_mention: bool = False
 
     def matches_chat(self, chat_id, chat_kind):
         if not chat_id:
@@ -222,7 +223,18 @@ def normalize_agent_trusted_rules(values, suffix=""):
         else:
             raise ValueError(f"agent_trusted_rules[{index}].allow_mention must be a boolean")
 
-        sig = (sender_raw, scope_raw, chat_id, tuple(sorted(norm_prefixes)), allow_mention)
+        require_raw = raw.get("require_mention")
+        if require_raw is None:
+            require_mention = False
+        elif isinstance(require_raw, bool):
+            require_mention = require_raw
+        else:
+            raise ValueError(f"agent_trusted_rules[{index}].require_mention must be a boolean")
+
+        if allow_mention and require_mention:
+            raise ValueError(f"agent_trusted_rules[{index}] cannot enable both allow_mention and require_mention")
+
+        sig = (sender_raw, scope_raw, chat_id, tuple(sorted(norm_prefixes)), allow_mention, require_mention)
         if sig in seen_rules:
             raise ValueError(f"agent_trusted_rules[{index}] duplicates an earlier rule")
         seen_rules.add(sig)
@@ -233,6 +245,7 @@ def normalize_agent_trusted_rules(values, suffix=""):
             chat_id=chat_id,
             prefixes=tuple(prefixes),
             allow_mention=allow_mention,
+            require_mention=require_mention,
         ))
     return tuple(out)
 

@@ -57,7 +57,7 @@
     },
     "agent_trusted_rules": {
       "title": "Trusted sender rules",
-      "description": "Up to 64 structured rules authorizing trusted non-owner senders to invoke the full /agent assistant (default empty). Each rule sets a scope (exact chat, all direct chats, all groups, or all chats), allowed trigger prefixes (empty defaults to /agent; separate multiple prefixes with commas, semicolons, spaces or newlines), and whether structured @me mentions may trigger (default off). Multiple rules matching the same sender and chat apply by union. Security notice: this grants the same full assistant capabilities and context as your own /agent, not the isolated guest_dm_* sandbox—only authorize people you fully trust. Non-matching DMs continue to fall back to guest_dm_* unchanged.",
+      "description": "Up to 64 structured rules authorizing trusted non-owner senders to invoke the full /agent assistant (default empty). Each rule sets a scope (exact chat, all direct chats, all groups, or all chats), allowed trigger prefixes (empty defaults to /agent; separate multiple prefixes with commas, semicolons, spaces or newlines), whether structured @me mentions alone may trigger (default off), and whether prefix triggers must also include a structured @me mention (e.g. @owner /agent task). Multiple rules matching the same sender and chat apply by union. Security notice: this grants the same full assistant capabilities and context as your own /agent, not the isolated guest_dm_* sandbox—only authorize people you fully trust. Non-matching DMs continue to fall back to guest_dm_* unchanged.",
       "properties": {
         "sender_id": {
           "title": "Sender ID",
@@ -83,7 +83,11 @@
         },
         "allow_mention": {
           "title": "Allow @me trigger",
-          "description": "Off by default so routine @me mentions in groups or global scopes do not trigger the full assistant. Turn on to allow real structured @me mentions (@all and plain text do not count; still gated by agent_mention). Messages combining a structured @me with an allowed prefix (e.g. @me /agent ...) still trigger by prefix."
+          "description": "Off by default so routine @me mentions in groups or global scopes do not trigger the full assistant. Turn on to allow real structured @me mentions alone (@all and plain text do not count; still gated by agent_mention). Mutually exclusive with Require @me with prefix."
+        },
+        "require_mention": {
+          "title": "Require @me with prefix",
+          "description": "Off by default. Turn on to require that prefix triggers on this rule also include a real structured @me mention (@all and plain text do not count), such as @owner /agent task; plain /agent or plain @me alone will not trigger the full assistant. Mutually exclusive with Allow @me trigger."
         }
       }
     }
