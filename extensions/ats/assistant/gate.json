@@ -2,8 +2,9 @@
   "command": "ats",
   "script": "ats-todo/scripts/api.sh",
   "title": "ATS",
-  "env": ["ATS_BASE", "ATS_TOKEN"],
+  "env": ["ATS_BASE", "ATS_SOCKET", "ATS_TOKEN"],
   "base_env": "ATS_BASE",
+  "socket_env": "ATS_SOCKET",
   "secret": ["ATS_TOKEN"],
   "rules": [
     {"method": "GET", "path": "/tasks", "action": "allow"},
