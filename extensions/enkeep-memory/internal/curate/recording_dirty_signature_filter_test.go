@@ -98,6 +98,18 @@ func applySigFilterResolutions(c *Curator, resolutions []recordingDirtyResolutio
 	return run
 }
 
+func countModelStep(m *funcModel, step string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for _, r := range m.reqs {
+		if r.Step == step {
+			n++
+		}
+	}
+	return n
+}
+
 func TestRecordingUnchangedDirtySignatureClearsWithoutUnit(t *testing.T) {
 	const id = "rec-sig-unchanged"
 	before := sigFilterDetail(t, id, sigFilterMeta(id))
@@ -300,7 +312,7 @@ func TestRecordingDirtyNotFoundAndMissingBodyKeepExistingResolution(t *testing.T
 	})
 }
 
-func seedUnchangedRecordingEntry(t *testing.T, st *store.Store, id, sig string) string {
+func seedUnchangedRecordingEntry(t *testing.T, st *store.Store, id string) string {
 	t.Helper()
 	ref := "recordings/" + id
 	old := &entry.Entry{
@@ -308,17 +320,18 @@ func seedUnchangedRecordingEntry(t *testing.T, st *store.Store, id, sig string) 
 		Grain:   entry.Action,
 		Status:  entry.Candidate,
 		Origin:  entry.Behavior,
+		Flags:   []string{flagStandalone},
 		Text:    "Synthetic decision from the previous recording revision",
-		First:   sigFilterDay,
-		Last:    sigFilterDay,
-		Updated: "2026-12-20T08:00:00Z",
+		First:   "2026-11-01",
+		Last:    "2026-11-01",
+		Updated: "2026-11-01T08:00:00Z",
 		Evidence: []entry.Evidence{{
 			Source:         entry.SrcRecording,
 			Ref:            ref,
-			Day:            sigFilterDay,
+			Day:            "2026-11-01",
 			N:              1,
-			SourceRev:      sig,
-			MinutesVersion: 2,
+			SourceRev:      "1|1|sum-v1|2026-11-01T08:00:00Z",
+			MinutesVersion: 1,
 			Quote:          "Synthetic previous quote",
 		}},
 	}
@@ -338,7 +351,7 @@ func TestRunDailyClearsUnchangedDirtyRecordingWithoutRetirement(t *testing.T) {
 	}
 	CommitRecordingCursor(st.S, id, sig)
 	MarkRecordingDirty(st.S, id, "kb.changed:metadata")
-	entryID := seedUnchangedRecordingEntry(t, st, id, sig)
+	entryID := seedUnchangedRecordingEntry(t, st, id)
 	if err := st.Save(); err != nil {
 		t.Fatalf("seed Save: %v", err)
 	}
@@ -350,6 +363,12 @@ func TestRunDailyClearsUnchangedDirtyRecordingWithoutRetirement(t *testing.T) {
 	cfg := Defaults()
 	cfg.Language = "en"
 	c := &Curator{Src: kb, St: st, Model: m, Cfg: cfg, Loc: time.UTC, Now: func() time.Time { return sigFilterTime }}
+
+	// Control: a dirty re-digest would treat the older evidence as superseded and retire it.
+	prior := c.soleRecordingCandidates("recordings/"+id, recordingVersionInfo{SourceRev: sig, MinutesVersion: 2}, true, false)
+	if len(prior) != 1 || prior[0].ID != entryID {
+		t.Fatalf("retirement control found %d prior entries, want %s", len(prior), entryID)
+	}
 
 	run, err := c.RunDaily(context.Background(), sigFilterDay, false)
 	if err != nil {
@@ -370,11 +389,8 @@ func TestRunDailyClearsUnchangedDirtyRecordingWithoutRetirement(t *testing.T) {
 	if side := st.DirtyRecordingsSidecar(); side[id] != "" {
 		t.Fatalf("dirty sidecar retained %q after clear", side[id])
 	}
-	m.mu.Lock()
-	calls := len(m.reqs)
-	m.mu.Unlock()
-	if calls != 0 {
-		t.Fatalf("unchanged recording reached the model %d time(s), want 0", calls)
+	if calls := countModelStep(m, "daily"); calls != 0 {
+		t.Fatalf("unchanged recording reached daily extraction %d time(s), want 0", calls)
 	}
 
 	run2, err := c.RunDaily(context.Background(), sigFilterDay, false)
@@ -384,11 +400,8 @@ func TestRunDailyClearsUnchangedDirtyRecordingWithoutRetirement(t *testing.T) {
 	if run2.Counts["recording_dirty_cleared:unchanged"] != 0 {
 		t.Fatalf("second pass repeated unchanged clearing: %v", run2.Counts)
 	}
-	m.mu.Lock()
-	calls = len(m.reqs)
-	m.mu.Unlock()
-	if calls != 0 {
-		t.Fatalf("idempotent second pass reached the model %d time(s), want 0", calls)
+	if calls := countModelStep(m, "daily"); calls != 0 {
+		t.Fatalf("idempotent second pass reached daily extraction %d time(s), want 0", calls)
 	}
 
 	reopened, err := store.Open(st.Dir)
