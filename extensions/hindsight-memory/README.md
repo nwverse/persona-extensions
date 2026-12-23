@@ -37,6 +37,8 @@ Every candidate request includes `owner_id`, `space_id` (`main` for the main spa
 
 A retention request carries text and the source's explicit classification (`categories`, which can be an empty list for general information). A source's scope, visibility and classification are fixed for its document identity. The host coordinates a purge and new authorized identity for changed disclosure boundaries. Revision fences and tombstones survive a process restart. Each bank has an atomically persisted, locked ledger in the host's extension data directory. The ledger holds identifiers, versions, digests, lineage and receipts; source text and API keys are not stored there. The adapter refuses to open an existing bank as a new writer when the ledger is missing and sends `memory.changed` when an operation is fenced or committed, so the host can invalidate its cached entries.
 
+Recall can use committed records while a retain is pending outside the query's scope or visibility. The adapter checks the ledger again after the provider responds. A pending purge, an overlapping write, or an intervening ledger generation fences the reply.
+
 ## Deletion and recovery boundary
 
 Hindsight 1.3.3 can retain mental-model text and its history after the source document has been deleted. The adapter keeps the affected model identities and explicitly deletes each model, requiring both the detail and history readbacks to return HTTP 404. A refresh alone is insufficient. It also verifies source facts and derived observations, erases tracked terminal provider operations, and records a source tombstone so old writes cannot revive the document.

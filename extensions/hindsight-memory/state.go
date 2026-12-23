@@ -199,18 +199,14 @@ func (e *engine) openBank(ctx context.Context, p partition, write bool) (*bank, 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	id, err := e.bankID(p)
+	b, err := e.bankFor(p)
 	if err != nil {
 		return nil, err
 	}
-	// Keep ledgers for former endpoints. Never interpret another service's
-	// operation receipt as proof that this service applied the request.
-	dir := filepath.Join(e.dir, "banks", digest(e.cfg.Endpoint))
-	if err := os.MkdirAll(dir, 0700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(b.file), 0700); err != nil {
 		return nil, stateError()
 	}
-	file := filepath.Join(dir, id+".json")
-	lock, err := os.OpenFile(file+".lock", os.O_CREATE|os.O_RDWR, 0600)
+	lock, err := os.OpenFile(b.file+".lock", os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return nil, stateError()
 	}
@@ -218,19 +214,35 @@ func (e *engine) openBank(ctx context.Context, p partition, write bool) (*bank, 
 		lock.Close()
 		return nil, errBusy
 	}
-	b := &bank{id: id, path: "/v1/default/banks/" + id, file: file, lock: lock, client: e.client, changed: e.changed}
-	b.state = bankState{Documents: map[string]documentRecord{}, Models: map[string]modelRecord{}, Receipts: map[string]savedReceipt{}}
-	raw, err := os.ReadFile(file)
-	if err == nil {
-		if json.Unmarshal(raw, &b.state) != nil || b.state.Documents == nil || b.state.Models == nil || b.state.Receipts == nil {
-			b.close()
-			return nil, stateError()
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+	b.lock = lock
+	b.state, err = b.loadState()
+	if err != nil {
 		b.close()
-		return nil, stateError()
+		return nil, err
 	}
 	return b, nil
+}
+
+func (e *engine) bankFor(p partition) (*bank, error) {
+	id, err := e.bankID(p)
+	if err != nil {
+		return nil, err
+	}
+	// Ledgers and operation receipts belong to a single service endpoint.
+	file := filepath.Join(e.dir, "banks", digest(e.cfg.Endpoint), id+".json")
+	return &bank{id: id, path: "/v1/default/banks/" + id, file: file, client: e.client, changed: e.changed}, nil
+}
+
+func (b *bank) loadState() (bankState, error) {
+	state := bankState{Documents: map[string]documentRecord{}, Models: map[string]modelRecord{}, Receipts: map[string]savedReceipt{}}
+	raw, err := os.ReadFile(b.file)
+	if errors.Is(err, os.ErrNotExist) {
+		return state, nil
+	}
+	if err != nil || json.Unmarshal(raw, &state) != nil || state.Documents == nil || state.Models == nil || state.Receipts == nil {
+		return bankState{}, stateError()
+	}
+	return state, nil
 }
 
 func stateError() error {
@@ -273,6 +285,11 @@ func (b *bank) readable() error {
 		return errBusy
 	}
 	return nil
+}
+
+func (s bankState) recallable(a access) bool {
+	pending := s.Intent
+	return !s.Rebuild && (pending == nil || (pending.Kind == "retain" && !a.permits(pending.Scope, pending.Visibility)))
 }
 
 func (b *bank) previous(id, fingerprint string, s scope, v string) (receipt, bool, error) {

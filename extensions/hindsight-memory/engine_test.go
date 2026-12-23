@@ -64,6 +64,7 @@ type fakeHindsight struct {
 	banks                                     map[string]*fakeBank
 	calls                                     []string
 	recallBodies                              []map[string]json.RawMessage
+	beforeRecall                              func()
 	pauseRetain, slowRecall, keepModelHistory bool
 	submissions                               int
 }
@@ -144,6 +145,9 @@ func (f *fakeHindsight) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		var body map[string]json.RawMessage
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		f.recallBodies = append(f.recallBodies, body)
+		if f.beforeRecall != nil {
+			f.beforeRecall()
+		}
 		if f.slowRecall {
 			<-r.Context().Done()
 			return
@@ -745,6 +749,62 @@ func TestHindsightArchiveRetainRPC(t *testing.T) {
 	if err := h.Call("memory.entries", entriesV2Params("", nil, "gate"), &out); err != nil || len(out.Entries) != 0 {
 		t.Fatalf("archive content reached the shared entries read: %+v %v", out, err)
 	}
+}
+
+func TestHindsightEntriesDuringPrivateRetain(t *testing.T) {
+	f, e := newFake(t)
+	retainComplete(t, e, fixtureGlobalRetain("shared", "SHARED-FIXTURE", "shared_with_workers"))
+	private := fixtureGlobalRetain("private-archive", "PRIVATE-FIXTURE", "assistant_only")
+	retainComplete(t, e, private)
+	b, err := e.openBank(t.Context(), private.partition, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.close()
+	in := &intent{
+		Kind: "retain", ID: "next-private-revision",
+		Scope: private.Scope, Visibility: private.Visibility, DocumentID: private.Source.documentID(),
+	}
+	if err := b.begin(in); err != nil {
+		t.Fatal(err)
+	}
+
+	query := entriesV2Params("", nil, "gate")
+	out, err := e.answerEntries(t.Context(), query)
+	if err != nil || len(out.Entries) != 1 || out.Entries[0].Text != "SHARED-FIXTURE" {
+		t.Fatalf("shared query during private retain: %+v %v", out, err)
+	}
+	assertFenced := func() {
+		t.Helper()
+		out, err := e.answerEntries(t.Context(), query)
+		if err == nil || len(out.Entries) != 0 {
+			t.Fatalf("fenced query returned entries: %+v %v", out, err)
+		}
+	}
+	in.Visibility = "shared_with_workers"
+	if err := b.save(); err != nil {
+		t.Fatal(err)
+	}
+	assertFenced()
+	in.Visibility, in.Kind = private.Visibility, "purge"
+	if err := b.save(); err != nil {
+		t.Fatal(err)
+	}
+	assertFenced()
+
+	in.Kind = "retain"
+	if err := b.save(); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.beforeRecall = func() {
+		b.state.Generation++
+		if err := b.save(); err != nil {
+			t.Error(err)
+		}
+	}
+	f.mu.Unlock()
+	assertFenced()
 }
 
 func TestHindsightEntriesV1MainSceneRPC(t *testing.T) {

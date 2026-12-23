@@ -162,12 +162,18 @@ func (e *engine) recall(ctx context.Context, p recallRequest) (recallResult, err
 	}
 	ctx, cancel := e.deadline(ctx)
 	defer cancel()
-	b, err := e.openBank(ctx, p.partition, false)
+	b, err := e.bankFor(p.partition)
 	if err != nil {
 		return result, err
 	}
-	defer b.close()
-	if err := b.readable(); err != nil {
+	// Retain can wait on the provider while holding the writer lock. The
+	// ledger is replaced atomically, so recall can read its committed state
+	// and check the fence again after the provider responds.
+	b.state, err = b.loadState()
+	if err != nil {
+		return result, err
+	}
+	if !b.state.recallable(p.access) {
 		result.Degraded = "bank_pending"
 		return result, nil
 	}
@@ -194,6 +200,14 @@ func (e *engine) recall(ctx context.Context, p recallRequest) (recallResult, err
 	}
 	if err := b.client.request(ctx, http.MethodPost, b.path+"/memories/recall", query, &res); err != nil || res.Results == nil {
 		result.Degraded = "provider_unavailable"
+		return result, nil
+	}
+	current, err := b.loadState()
+	if err != nil {
+		return result, err
+	}
+	if !current.recallable(p.access) || current.Generation != b.state.Generation {
+		result.Degraded = "bank_pending"
 		return result, nil
 	}
 	for _, m := range res.Results {
