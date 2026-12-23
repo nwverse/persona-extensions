@@ -30,7 +30,7 @@ var authorManifest []byte
 var manifest = pluginkit.PackagedManifest(authorManifest)
 
 const extensionID = "hindsight-memory"
-const version = "0.1.5"
+const version = "0.1.6"
 
 type hostCapabilityMethod struct {
 	Contribution string `json:"contribution"`
@@ -265,9 +265,8 @@ func (e *engine) operationReceipt(ctx context.Context, p receiptRequest) (receip
 	return b.pending("retry_operation"), nil
 }
 
-// The v1 manifest advertises only the existing read capability. The local
-// candidate v2 methods require explicit negotiation by a trusted host and
-// opt-in settings; they are not connector or model tools.
+// The manifest declares retain so the host can authorize archive delivery.
+// Lifecycle methods require the trusted host's v2 envelope and opt-in settings.
 func (e *engine) handleMemory(ctx context.Context, method string, raw json.RawMessage) (any, error) {
 	if method == "entries" {
 		var env entriesEnvelope

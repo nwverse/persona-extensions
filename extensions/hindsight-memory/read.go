@@ -401,7 +401,7 @@ type entriesEnvelope struct {
 	DatasetID       string `json:"dataset_id,omitempty"`
 }
 
-// entriesAnswer carries the v2 negotiation ack on the first page of a v2 call.
+// entriesAnswer carries the negotiation ack on every successful v2 page.
 // The embedded v1 result keeps every published field and encoding unchanged.
 type entriesAnswer struct {
 	wire.MemoryEntriesResult
@@ -438,6 +438,11 @@ func (e *engine) answerEntries(ctx context.Context, env entriesEnvelope) (entrie
 	// an out-of-scope read and must never downgrade to the broader path.
 	if v2 && env.DatasetID != e.cfg.DatasetID {
 		return out, errDenied
+	}
+	// An empty page still belongs to the negotiated dataset. The host treats
+	// a missing acknowledgement as a legacy response.
+	if v2 {
+		out.ContractVersion, out.DatasetID = 2, e.cfg.DatasetID
 	}
 	if p.Domain != "" && p.Domain != "work" && p.Domain != "general" {
 		return out, nil
@@ -537,9 +542,6 @@ func (e *engine) answerEntries(ctx context.Context, env entriesEnvelope) (entrie
 	out.Entries = entries[start:end]
 	if end < len(entries) {
 		out.HasMore, out.After = true, fingerprint+":"+strconv.Itoa(end)
-	}
-	if v2 {
-		out.ContractVersion, out.DatasetID = 2, e.cfg.DatasetID
 	}
 	return out, nil
 }

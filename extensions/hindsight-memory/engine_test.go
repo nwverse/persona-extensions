@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -680,11 +681,69 @@ func TestHindsightEntriesV2RPCEnvelope(t *testing.T) {
 	retainComplete(t, e, fixtureGlobalRetain("rule-rpc", "RPC-GLOBAL-42", "shared_with_workers"))
 	var out entriesAnswer
 	params := map[string]any{"contribution": "memory", "limit": 50, "query": "gate", "contract_version": 2, "dataset_id": "default"}
+	for _, fields := range []map[string]any{
+		{"query": ""},
+		{"domain": "health"},
+		{"layers": []string{"portrait"}},
+		{"space": "team-a"},
+	} {
+		request := maps.Clone(params)
+		maps.Copy(request, fields)
+		empty := entriesAnswer{}
+		if err := h.Call("memory.entries", request, &empty); err != nil || empty.Entries == nil || len(empty.Entries) != 0 ||
+			!empty.Tagged || empty.ContractVersion != 2 || empty.DatasetID != "default" {
+			t.Fatalf("v2 empty page %v: %+v %v", fields, empty, err)
+		}
+	}
 	if err := h.Call("memory.entries", params, &out); err != nil {
 		t.Fatalf("v2 RPC entries: %v", err)
 	}
 	if out.ContractVersion != 2 || out.DatasetID != "default" || len(out.Entries) != 1 || out.Entries[0].Text != "RPC-GLOBAL-42" {
 		t.Fatalf("v2 RPC answer: %+v", out)
+	}
+}
+
+func TestHindsightArchiveRetainRPC(t *testing.T) {
+	f, e := newFake(t)
+	h := exttest.StartWith(t, manifest, exttest.Serve(t, program(e.client.http)), func(p *wire.InitializeParams) {
+		p.Config, _ = json.Marshal(e.cfg)
+		p.Extension.DataDir = e.dir
+	})
+	var advertised struct {
+		Contributes struct {
+			MemorySources []struct {
+				ID      string   `json:"id"`
+				Methods []string `json:"methods"`
+			} `json:"memory_sources"`
+		} `json:"contributes"`
+	}
+	if err := json.Unmarshal(manifest, &advertised); err != nil {
+		t.Fatal(err)
+	}
+	sources := advertised.Contributes.MemorySources
+	if len(sources) != 1 || sources[0].ID != "memory" || !slices.Contains(sources[0].Methods, "retain") {
+		t.Fatalf("retain not advertised: %+v", sources)
+	}
+	p := fixtureGlobalRetain("archive-source", "ARCHIVE-PRIVATE-FIXTURE", "assistant_only")
+	p.Source.Segment, p.Source.Revision = "archive-segment", 42
+	p.Timestamp = "2026-12-23T03:37:00Z"
+	p.Categories = []string{}
+	for range 2 {
+		var r receipt
+		if err := h.Call("memory.retain", rpcParams(p), &r); err != nil || r.Status != "complete" ||
+			r.OperationID != p.OperationID || r.Revision != p.Source.Revision || r.DocumentID != p.Source.documentID() || len(r.Pending) != 0 {
+			t.Fatalf("archive retain receipt: %+v %v", r, err)
+		}
+	}
+	f.mu.Lock()
+	submissions := f.submissions
+	f.mu.Unlock()
+	if submissions != 1 {
+		t.Fatalf("retry submitted %d provider writes", submissions)
+	}
+	var out entriesAnswer
+	if err := h.Call("memory.entries", entriesV2Params("", nil, "gate"), &out); err != nil || len(out.Entries) != 0 {
+		t.Fatalf("archive content reached the shared entries read: %+v %v", out, err)
 	}
 }
 

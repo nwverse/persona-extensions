@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "hindsight-memory",
   "name": "Hindsight 记忆",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "icon": "assets/icon.png",
   "description": "将明确授权的项目记忆连接到自管 Hindsight 服务，支持隔离检索和实验性记忆生命周期操作。默认关闭，凭据由 Persona 管理。",
   "publisher": "nwverse",
@@ -20,7 +20,7 @@
   "activation_events": ["on_startup"],
   "settings_check": true,
   "contributes": {
-    "memory_sources": [{"id": "memory", "name": "Hindsight 记忆"}]
+    "memory_sources": [{"id": "memory", "name": "Hindsight 记忆", "methods": ["retain"]}]
   },
   "configuration": {
     "type": "object",

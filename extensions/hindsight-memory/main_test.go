@@ -9,7 +9,7 @@ import (
 func TestInitializeResponseAddsMemoryEntriesCapability(t *testing.T) {
 	var output bytes.Buffer
 	writer := &initializeCapabilityWriter{dst: &output}
-	input := []byte(`{"id":"initialize-1","result":{"protocol":1,"id":"hindsight-memory","version":"0.1.5"}}
+	input := []byte(`{"id":"initialize-1","result":{"protocol":1,"id":"hindsight-memory","version":"` + version + `"}}
 `)
 	if n, err := writer.Write(input); err != nil || n != len(input) {
 		t.Fatalf("write: n=%d err=%v", n, err)
