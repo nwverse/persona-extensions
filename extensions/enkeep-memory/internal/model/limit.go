@@ -31,6 +31,7 @@ type ctxKey int
 const (
 	keyPriority ctxKey = iota
 	keyClass
+	keyGate
 )
 
 // WithPriority marks the calls made with ctx.
@@ -44,6 +45,17 @@ func PriorityOf(ctx context.Context) int {
 		return p
 	}
 	return PriorityNormal
+}
+
+// Gate lets the caller of a pass hold its own model calls back before they take a turn (the daily pass gives way to
+// a busy host). Admit blocks until a new call may be made; done is called when that call is over. An error is ctx's.
+type Gate interface {
+	Admit(ctx context.Context) (done func(), err error)
+}
+
+// WithGate makes every limited call made with ctx pass g first.
+func WithGate(ctx context.Context, g Gate) context.Context {
+	return context.WithValue(ctx, keyGate, g)
 }
 
 // Cost classes: what a call is counted under in the daily cost line (Stats).
@@ -138,6 +150,13 @@ func (l *Limiter) now() time.Time {
 
 // Acquire waits for a turn at ctx's priority; release gives it back. An error is ctx's: no turn was taken.
 func (l *Limiter) Acquire(ctx context.Context) (release func(), err error) {
+	// The gate comes before the queue: a call held back keeps no turn that others could use.
+	done := func() {}
+	if g, ok := ctx.Value(keyGate).(Gate); ok {
+		if done, err = g.Admit(ctx); err != nil {
+			return nil, err
+		}
+	}
 	l.mu.Lock()
 	w := &waiter{prio: PriorityOf(ctx), seq: l.seq, ready: make(chan struct{})}
 	l.seq++
@@ -152,6 +171,7 @@ func (l *Limiter) Acquire(ctx context.Context) (release func(), err error) {
 		case <-w.ready: // given meanwhile: give it back
 			l.mu.Unlock()
 			l.release()
+			done()
 			return nil, ctx.Err()
 		default:
 		}
@@ -159,10 +179,16 @@ func (l *Limiter) Acquire(ctx context.Context) (release func(), err error) {
 			heap.Remove(&l.waiting, w.index)
 		}
 		l.mu.Unlock()
+		done()
 		return nil, ctx.Err()
 	}
 	var once sync.Once
-	return func() { once.Do(l.release) }, nil
+	return func() {
+		once.Do(func() {
+			l.release()
+			done()
+		})
+	}, nil
 }
 
 func (l *Limiter) release() {

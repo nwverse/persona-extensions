@@ -30,6 +30,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/portrait"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/pressure"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/profile"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/recall"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/rulebook"
@@ -397,6 +398,10 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 		// Four calls at once in the daily pass: what the project's limit allows (model.LimitConcurrent);
 		// every call still waits for a turn of the shared limiter, reruns behind the scheduled passes.
 		Workers: model.LimitConcurrent}
+	if hub != nil {
+		// The daily pass gives way to the hub's foreground; a hub without host.pressure reads as no pressure.
+		a.c.Pressure = pressure.NewClient(hub.Call, func(f string, args ...any) { log.Printf("enkeep-memory: "+f, args...) })
+	}
 	overview.SetExitApplicabilityMerge(a.applicabilityMergeMode())
 	a.c.SetPauseBackground(cfg.PauseBackground)
 	a.c.OnKBProjects = a.noteKBProjectsFetched

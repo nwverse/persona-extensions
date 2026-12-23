@@ -126,6 +126,11 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		run *store.Run
 		err error
 	)
+	if !dry {
+		var done func()
+		ctx, done = c.governDaily(ctx, day)
+		defer done()
+	}
 	// The pass's model usage is kept whole, so a pass stopped before its commit still notes the calls it paid for.
 	usage := &bufferedUsage{keepAll: !dry}
 	if cp.hasCompleted(DailyStageS5) {
@@ -586,6 +591,10 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 			closePrefetch()
 			return nil, err
 		}
+		if err := yieldStep(ioCtx); err != nil {
+			closePrefetch()
+			return nil, err
+		}
 		u := byRef[d.Chat]
 		if !dry {
 			_ = c.St.TakeDoneJournal() // keys of a unit that did not finish are not this one's
@@ -818,6 +827,9 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 		}
 		// Consolidation takes the store's lock per batch (the weekly pass's way): the lock is free while the model
 		// judges, and the replies go to the checkpoint.
+		if err := yieldPoint(ioCtx); err != nil {
+			return nil, err
+		}
 		cp.begin(DailyStageS3)
 		usage.Flush(c.St)
 		c.St.Unlock()
@@ -857,6 +869,9 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 	}
 	c.expire()
 	c.markCommitments(day, run)
+	if err := yieldPoint(ioCtx); err != nil {
+		return nil, err
+	}
 	// Signals and exits keep the store's lock between their touches of the state; their calls to the hub and the
 	// model (and the signals' fan-outs) run with it released (store_io.go).
 	if err := c.afterDailyCheckpointed(withStoreIO(ctx, sio), lockFree(m), day, run, dry, cp); err != nil { // signals and the ledger, then the exits (curate/exits.go)
@@ -875,6 +890,11 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 		return nil, err
 	}
 	if !dry {
+		// The last safe point before the writes: nothing between here and the commit waits on the host.
+		if err := yieldPoint(ioCtx); err != nil {
+			return nil, err
+		}
+		noteYields(ctx, run)
 		// Commit deterministic non-admitted recording resolutions (cursor advancement + DirtyRecordings cleanup)
 		// and preserve any concurrent kb.changed marks that arrived during this pass.
 		c.applyRecordingDirtyResolutionsLocked(recResolutions, dirtySnap, run)
