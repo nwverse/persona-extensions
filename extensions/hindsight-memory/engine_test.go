@@ -64,6 +64,7 @@ type fakeHindsight struct {
 	banks                                     map[string]*fakeBank
 	calls                                     []string
 	recallBodies                              []map[string]json.RawMessage
+	recallOrder                               []string
 	beforeRecall                              func()
 	pauseRetain, slowRecall, keepModelHistory bool
 	submissions                               int
@@ -158,6 +159,12 @@ func (f *fakeHindsight) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		for _, m := range b.units {
 			if m.State != "invalidated" {
 				units = append(units, m)
+			}
+		}
+		if f.recallOrder != nil {
+			units = units[:0]
+			for _, id := range f.recallOrder {
+				units = append(units, b.units[id])
 			}
 		}
 		if strings.Contains(string(body["tags"]), "persona-document:") {
@@ -356,6 +363,79 @@ func TestHindsightBankAndScopeIsolation(t *testing.T) {
 	defer f.mu.Unlock()
 	if len(f.calls) != before {
 		t.Fatal("empty scope made a provider request")
+	}
+}
+
+func TestHindsightRecallCollapsesConsolidatedFacts(t *testing.T) {
+	f, e := newFake(t)
+	retain := func(source, project, text string) providerMemory {
+		r := retainComplete(t, e, fixtureRetain("default", source, project, text, 1))
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		for _, m := range f.banks[r.BankID].units {
+			if m.DocumentID == r.DocumentID {
+				return m
+			}
+		}
+		t.Fatal("missing retained fixture", source)
+		return providerMemory{}
+	}
+	world := retain("world", "atlas", "Stop the project and close the remaining reviews.")
+	experience := retain("experience", "atlas", "Archived the conversation after closing the reviews.")
+	experience.Type, experience.FactType = "", "experience"
+	fresh := retain("fresh", "atlas", "New decision made after consolidation.")
+	other := retain("other", "atlas", "Only recalled as a source fact.")
+	foreign := retain("foreign", "other", "Outside the authorized project.")
+	observation := func(id string, parents ...providerMemory) providerMemory {
+		m := providerMemory{ID: id, Type: "observation", Text: "Consolidated " + id}
+		for _, parent := range parents {
+			m.SourceFacts = append(m.SourceFacts, parent.ID)
+			m.Tags = append(m.Tags, parent.Tags...)
+		}
+		return m
+	}
+	covered := observation("covered", world, experience)
+	partial := observation("partial", world, other)
+	standalone := observation("standalone", other)
+	unauthorized := observation("unauthorized", fresh, foreign)
+	a := fixtureAccess("default", "atlas")
+	bankID, err := e.bankID(a.partition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.recallOrder = []string{unauthorized.ID, covered.ID, fresh.ID, world.ID, experience.ID, partial.ID, standalone.ID}
+	for _, m := range []providerMemory{experience, covered, partial, standalone, unauthorized} {
+		f.banks[bankID].units[m.ID] = m
+	}
+	f.mu.Unlock()
+
+	want := []string{world.ID, experience.ID, fresh.ID, partial.ID, standalone.ID}
+	for _, limit := range []int{5, 2} {
+		result, err := e.recall(context.Background(), recallRequest{access: a, Query: "gate", Limit: limit})
+		if err != nil || result.Degraded != "" || result.Truncated != (limit < len(want)) {
+			t.Fatalf("recall with limit %d: %+v, %v", limit, result, err)
+		}
+		var ids []string
+		for _, c := range result.Candidates {
+			ids = append(ids, c.ID)
+		}
+		if !slices.Equal(ids, want[:limit]) {
+			t.Fatalf("recall order with limit %d: got %v, want %v", limit, ids, want[:limit])
+		}
+		if result.Candidates[0].Text != world.Text || result.Candidates[1].Text != experience.Text {
+			t.Fatal("consolidation lost source details", result.Candidates)
+		}
+	}
+	page, err := e.answerEntries(context.Background(), entriesV2Params("", []string{"atlas"}, "gate"))
+	if err != nil || len(page.Entries) != 3 || page.Entries[0].Text != world.Text || page.Entries[1].Text != experience.Text || page.Entries[2].Text != fresh.Text {
+		t.Fatalf("projected raw facts after folding: %+v, %v", page, err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	body := f.recallBodies[len(f.recallBodies)-1]
+	if string(body["types"]) != `["world","experience","observation"]` || string(body["prefer_observations"]) != "false" || !strings.Contains(string(body["include"]), "source_facts") {
+		t.Fatal("mixed recall must fetch both types with their lineage", body)
 	}
 }
 

@@ -152,6 +152,51 @@ type recallResponse struct {
 	Facts   map[string]providerMemory `json:"source_facts"`
 }
 
+func (b *bank) recallCandidates(a access, res recallResponse) []candidate {
+	type match struct {
+		candidate
+		parents []string
+	}
+	var matches []match
+	rawFacts := make(map[string]candidate)
+	for _, m := range res.Results {
+		c, allowed := b.candidate(a, m, res.Facts)
+		if !allowed {
+			continue
+		}
+		if c.Kind == "entity_state" {
+			matches = append(matches, match{candidate: c, parents: m.parents()})
+		} else {
+			rawFacts[c.ID] = c
+			matches = append(matches, match{candidate: c})
+		}
+	}
+
+	candidates := []candidate{}
+	seen := make(map[string]bool)
+	add := func(c candidate) {
+		if !seen[c.ID] {
+			seen[c.ID] = true
+			candidates = append(candidates, c)
+		}
+	}
+	for _, m := range matches {
+		// Consolidation can omit details. When all parents were also recalled,
+		// keep their full text at the earliest position of each linked result.
+		if len(m.parents) > 0 && !slices.ContainsFunc(m.parents, func(id string) bool {
+			_, found := rawFacts[id]
+			return !found
+		}) {
+			for _, id := range m.parents {
+				add(rawFacts[id])
+			}
+			continue
+		}
+		add(m.candidate)
+	}
+	return candidates
+}
+
 func (e *engine) recall(ctx context.Context, p recallRequest) (recallResult, error) {
 	result := recallResult{Candidates: []candidate{}}
 	if err := p.access.validate(); err != nil {
@@ -194,6 +239,8 @@ func (e *engine) recall(ctx context.Context, p recallRequest) (recallResult, err
 	query := map[string]any{
 		"query": p.Query, "budget": "low", "max_tokens": p.MaxTokens,
 		"types": []string{"world", "experience", "observation"},
+		// The adapter folds only authorized parents and keeps their full text.
+		"prefer_observations": false,
 		// Hindsight rejects a flat tags filter alongside compound groups.
 		"tag_groups": []any{map[string]any{"tags": []string{managedTag}, "match": "all_strict"}, map[string]any{"tags": scopeTags, "match": "any_strict"}, map[string]any{"tags": visibilityTags, "match": "any_strict"}},
 		"include":    map[string]any{"source_facts": map[string]int{"max_tokens": p.MaxTokens}},
@@ -210,16 +257,10 @@ func (e *engine) recall(ctx context.Context, p recallRequest) (recallResult, err
 		result.Degraded = "bank_pending"
 		return result, nil
 	}
-	for _, m := range res.Results {
-		c, allowed := b.candidate(p.access, m, res.Facts)
-		if !allowed {
-			continue
-		}
-		if len(result.Candidates) == p.Limit {
-			result.Truncated = true
-			break
-		}
-		result.Candidates = append(result.Candidates, c)
+	result.Candidates = b.recallCandidates(p.access, res)
+	if len(result.Candidates) > p.Limit {
+		result.Truncated = true
+		result.Candidates = result.Candidates[:p.Limit]
 	}
 	return result, nil
 }
