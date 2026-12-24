@@ -659,7 +659,7 @@ func TestOtherCurateStepsHandleUnreadableOutput(t *testing.T) {
 		})
 		run := newRunT()
 		j := &consJudge{c: c, m: hub, day: "2026-06-04", run: run}
-		if err := j.judgeIDsStreaming(context.Background(), entry.Workflow, []string{goodID, badID}, nil, nil); err != nil {
+		if err := j.judgeIDsStreaming(context.Background(), entry.Workflow, []string{goodID, badID}, nil, nil, nil); err != nil {
 			t.Fatalf("judgeIDsStreaming returned error on unreadable: %v", err)
 		}
 		if run.Counts["consolidate_refused"] != 0 || run.Counts["consolidate_standalone"] != 0 ||

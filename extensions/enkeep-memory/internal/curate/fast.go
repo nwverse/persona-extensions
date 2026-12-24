@@ -334,6 +334,10 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 
 	owner := stageC.ownerNames(ctx)
 	known := stageC.knownEntities(ctx)
+	if err := ctx.Err(); err != nil {
+		c.fastMu.Unlock()
+		return 0, err
+	}
 	b := stageC.builder(day, owner)
 	usage := &bufferedUsage{}
 	metered := &model.Metered{Model: c.Model, Usage: usage, Day: day}

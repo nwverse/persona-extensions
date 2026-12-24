@@ -3,6 +3,7 @@ package curate
 import (
 	"context"
 	"errors"
+	"maps"
 	"math/rand"
 	"slices"
 	"sort"
@@ -16,6 +17,18 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
+// dryRunContext marks a pass that must not write even performance caches outside the store transaction.
+type dryRunContextKey struct{}
+
+func withDryRunContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, dryRunContextKey{}, true)
+}
+
+func isDryRunContext(ctx context.Context) bool {
+	dry, _ := ctx.Value(dryRunContextKey{}).(bool)
+	return dry
+}
+
 const (
 	kbProjectsFullReconcileAge = 7 * 24 * time.Hour
 	kbProjectsInitialWorkers   = 6
@@ -28,6 +41,9 @@ const (
 )
 
 type kbProjectsRuntime struct {
+	// dir is the data directory whose ledger/kb-projects.json backs this runtime. It is fixed by the first
+	// curator that can supply one, so isolated staging curators never mistake their empty Dir for "no cache".
+	dir     string
 	loaded  bool
 	fullAt  string
 	entries map[string]store.KBProjectCacheEntry
@@ -36,6 +52,36 @@ type kbProjectsRuntime struct {
 	dirtyAll bool
 	epoch    uint64
 	stats    kbProjectsFetchStats
+}
+
+// kbEnsure initializes the lazily shared cache lock and runtime. It is safe for concurrent use.
+func (c *Curator) kbEnsure() {
+	c.kbOnce.Do(func() {
+		if c.kbMu == nil {
+			c.kbMu = &sync.Mutex{}
+		}
+		if c.kb == nil {
+			c.kb = &kbProjectsRuntime{entries: map[string]store.KBProjectCacheEntry{}, dirty: map[string]struct{}{}}
+		}
+	})
+}
+
+// shareKBProjects makes an isolated curator use the parent's in-memory project cache and dirty set. The parent's
+// data directory is recorded before sharing so the first load still reads the persisted cache even when the
+// isolated store has no Dir.
+func (c *Curator) shareKBProjects(clone *Curator) {
+	if c == nil || clone == nil {
+		return
+	}
+	c.kbEnsure()
+	c.kbMu.Lock()
+	if c.kb.dir == "" && c.St != nil {
+		c.kb.dir = c.St.Dir
+	}
+	clone.kbMu = c.kbMu
+	clone.kb = c.kb
+	c.kbMu.Unlock()
+	clone.kbEnsure()
 }
 
 // kbProjectsFetchStats describes the most recent refresh; tests use it to observe bounded concurrency and adaptive
@@ -56,9 +102,10 @@ func (c *Curator) kbRuntimeLocked() *kbProjectsRuntime {
 	rt := c.kb
 	if !rt.loaded {
 		rt.loaded = true
-		dir := ""
-		if c.St != nil {
+		dir := rt.dir
+		if dir == "" && c.St != nil {
 			dir = c.St.Dir
+			rt.dir = dir
 		}
 		if f, err := store.LoadKBProjectsFile(dir); err != nil {
 			c.logf("exits: project cache not read: %v", err)
@@ -82,6 +129,7 @@ func (c *Curator) MarkKBProjectsDirty(id string) {
 		return
 	}
 	id = strings.TrimSpace(id)
+	c.kbEnsure()
 	c.kbMu.Lock()
 	rt := c.kbRuntimeLocked()
 	rt.epoch++
@@ -97,9 +145,105 @@ func (c *Curator) MarkKBProjectsDirty(id string) {
 func (c *Curator) kbProjects(ctx context.Context) []entry.KBProject {
 	out, _ := c.fetchKBProjects(ctx, false, true, "exits")
 	if out == nil {
-		return c.lastProjects()
+		if last := c.lastProjects(); len(last) > 0 {
+			return last // preserve the authoritative exit snapshot used before the cache existed
+		}
+		if cached := c.cachedKBProjects(); len(cached) > 0 {
+			return cached
+		}
+		return nil
 	}
 	return out
+}
+
+// cachedKBProjects returns the active entries already resolved in memory. It is used only when a list/read
+// attempt failed and the authoritative exit-project snapshot is empty (for example in an isolated fast-pass
+// store), so a transient hub error never discards the project names and aliases already cached.
+func (c *Curator) cachedKBProjects() []entry.KBProject {
+	c.kbEnsure()
+	c.kbMu.Lock()
+	defer c.kbMu.Unlock()
+	rt := c.kb
+	ids := make([]string, 0, len(rt.entries))
+	for id := range rt.entries {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	out := make([]entry.KBProject, 0, len(ids))
+	for _, id := range ids {
+		ce := rt.entries[id]
+		if ce.MergedInto != "" || ce.Name == "" {
+			continue
+		}
+		out = append(out, kbProjectFromCache(id, ce.Name, ce))
+	}
+	return out
+}
+
+// kbProjectsCacheSnapshot returns a detached copy of the in-memory project cache for a checkpoint that must
+// survive an interrupted daily transaction.
+func (c *Curator) kbProjectsCacheSnapshot() *store.KBProjectsCache {
+	c.kbEnsure()
+	c.kbMu.Lock()
+	defer c.kbMu.Unlock()
+	return kbCacheValue(c.kb.fullAt, c.kb.entries)
+}
+
+// adoptResumeKBProjects merges a snapshot saved by the interrupted pass without letting older metadata overwrite
+// a newer ledger or wire-refresh value. Dirty IDs and the current epoch are left untouched.
+func (c *Curator) adoptResumeKBProjects(cache *store.KBProjectsCache) {
+	if cache == nil || len(cache.Entries) == 0 {
+		return
+	}
+	c.kbEnsure()
+	c.kbMu.Lock()
+	defer c.kbMu.Unlock()
+	rt := c.kbRuntimeLocked()
+	// Copy-on-write: a concurrent targeted refresh builds its result from the detached, sorted cache value, never
+	// from rt.entries after releasing kbMu. Mutating the old map in place would race with that reader.
+	var next map[string]store.KBProjectCacheEntry
+	for _, ce := range cache.Entries {
+		if ce.ID == "" {
+			continue
+		}
+		cur, ok := rt.entries[ce.ID]
+		if !ok || kbCacheEntryFetchedAfter(ce, cur) {
+			if next == nil {
+				next = maps.Clone(rt.entries)
+			}
+			ce.Aliases = slices.Clone(ce.Aliases)
+			ce.Dirs = slices.Clone(ce.Dirs)
+			next[ce.ID] = ce
+		}
+	}
+	if next != nil {
+		rt.entries = next
+	}
+	if kbCacheTimestampAfter(cache.FullReconciledAt, rt.fullAt) {
+		rt.fullAt = cache.FullReconciledAt
+	}
+}
+
+func kbCacheTimestampAfter(candidate, current string) bool {
+	if candidate == "" {
+		return false
+	}
+	ct, err := time.Parse(time.RFC3339Nano, candidate)
+	if err != nil {
+		return false
+	}
+	if current == "" {
+		return true
+	}
+	rt, err := time.Parse(time.RFC3339Nano, current)
+	if err != nil {
+		return true
+	}
+	return ct.After(rt)
+}
+
+func kbCacheEntryFetchedAfter(candidate, current store.KBProjectCacheEntry) bool {
+	return kbCacheTimestampAfter(candidate.FetchedAt, current.FetchedAt)
 }
 
 // RefreshKBProjects is the wire-index path: unlike exit compilation it refuses to replace a good partial list when
@@ -147,6 +291,7 @@ func (c *Curator) fetchKBProjects(ctx context.Context, strict, notify bool, logP
 	now := c.now().UTC()
 	nowText := now.Format(time.RFC3339Nano)
 
+	c.kbEnsure()
 	c.kbMu.Lock()
 	rt := c.kbRuntimeLocked()
 	snapshot := make(map[string]store.KBProjectCacheEntry, len(rt.entries))
@@ -334,7 +479,7 @@ func (c *Curator) fetchKBProjects(ctx context.Context, strict, notify bool, logP
 		}
 	}
 	if c.St != nil && c.St.Dir != "" {
-		c.persistKBProjects(cache)
+		c.persistKBProjects(ctx, cache)
 	}
 	if notify && failures == 0 && c.OnKBProjects != nil && ctx.Err() == nil {
 		c.OnKBProjects(cloneKBProjectList(projects))
@@ -457,21 +602,16 @@ func (c *Curator) fetchKBProjectsTargeted(
 	cache := kbCacheValue(rt.fullAt, next)
 	c.kbMu.Unlock()
 
-	ids := make([]string, 0, len(next))
-	for id := range next {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	projects := make([]entry.KBProject, 0, len(ids))
-	for _, id := range ids {
-		ce := next[id]
+	// cache.Entries is a deep-copied, ID-sorted snapshot made under kbMu; do not read next or rt.entries here.
+	projects := make([]entry.KBProject, 0, len(cache.Entries))
+	for _, ce := range cache.Entries {
 		if ce.MergedInto != "" || ce.ID == "" {
 			continue
 		}
 		projects = append(projects, kbProjectFromCache(ce.ID, ce.Name, ce))
 	}
 	if c.St != nil && c.St.Dir != "" {
-		c.persistKBProjects(cache)
+		c.persistKBProjects(ctx, cache)
 	}
 	if notify && failures == 0 && c.OnKBProjects != nil && ctx.Err() == nil {
 		c.OnKBProjects(cloneKBProjectList(projects))
@@ -485,8 +625,8 @@ func (c *Curator) fetchKBProjectsTargeted(
 // persistKBProjects updates only the performance cache. Outside a transaction it preserves the ledger's
 // authoritative Projects and synchronizes the split manifest; during a daily pass it stages the cache for the
 // Stage 5 sidecar write, and Begin/Abort/Reload discard it if the pass does not commit.
-func (c *Curator) persistKBProjects(cache *store.KBProjectsCache) {
-	if c.St == nil || c.St.Dir == "" || cache == nil {
+func (c *Curator) persistKBProjects(ctx context.Context, cache *store.KBProjectsCache) {
+	if c.St == nil || c.St.Dir == "" || cache == nil || isDryRunContext(ctx) {
 		return
 	}
 	if c.St.TxnActive() {

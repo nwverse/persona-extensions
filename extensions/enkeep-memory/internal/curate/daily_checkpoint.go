@@ -174,6 +174,11 @@ type dailyStage1 struct {
 	RecordingLexicon *string `json:"recording_lexicon,omitempty"`
 	// UnitFrame is what the first read of the day read, without the words: a resumed pass keeps only that.
 	UnitFrame *unitFrame `json:"unit_frame,omitempty"`
+	// KBProjects is the project metadata snapshot resolved during Stage 1. The ordinary ledger cache update is
+	// staged with the daily transaction, so an interrupted pass can lose it before Stage 5; keeping the compact
+	// performance snapshot here lets the resume avoid another full project fan-out. It is not authoritative
+	// project data and is discarded with the checkpoint after the pass.
+	KBProjects *store.KBProjectsCache `json:"kb_projects,omitempty"`
 	// StanceUnits is the capped stance slice taken after Stage 2, so Stage 6 can resume after the commit.
 	StanceUnits    []stance.Unit     `json:"stance_units,omitempty"`
 	StanceUnitsSet bool              `json:"stance_units_set,omitempty"`

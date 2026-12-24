@@ -183,7 +183,7 @@ func TestConsolidateRefusalNoSplitAndUnreadableStillSplits(t *testing.T) {
 			run := &store.Run{ID: "cons-ref-" + mode, Counts: map[string]int{}}
 			j := &consJudge{c: c, m: m, day: "2026-12-10", run: run, lockStore: true}
 			if streaming {
-				err = j.judgeIDsStreaming(context.Background(), entry.Workflow, ids, nil, nil, false)
+				err = j.judgeIDsStreaming(context.Background(), entry.Workflow, ids, nil, nil, nil, false)
 			} else {
 				err = j.judgeIDs(context.Background(), entry.Workflow, ids, false)
 			}
@@ -225,7 +225,7 @@ func TestConsolidateRefusalNoSplitAndUnreadableStillSplits(t *testing.T) {
 			run := &store.Run{ID: "cons-unr-" + mode, Counts: map[string]int{}}
 			j := &consJudge{c: c, m: m, day: "2026-12-10", run: run, lockStore: true}
 			if streaming {
-				err = j.judgeIDsStreaming(context.Background(), entry.Workflow, ids, nil, nil, false)
+				err = j.judgeIDsStreaming(context.Background(), entry.Workflow, ids, nil, nil, nil, false)
 			} else {
 				err = j.judgeIDs(context.Background(), entry.Workflow, ids, false)
 			}

@@ -518,6 +518,9 @@ type State struct {
 	// They are never serialized and never affect returned entries.
 	ColdLookupHook func(id string) `json:"-"`
 	ColdScanHook   func()          `json:"-"`
+	// ColdStreamHook is called once when a full sequential cold-entries stream starts. It lets tests and
+	// diagnostics distinguish repeated corpus scans from indexed point lookups; it is never serialized.
+	ColdStreamHook func() `json:"-"`
 
 	// readOnlyProjection is set on immutable CoW snapshots returned by Store.ReadProjection.
 	readOnlyProjection bool
