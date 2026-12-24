@@ -90,14 +90,21 @@ func (b *bank) ensureCreated(ctx context.Context) error {
 			return err
 		}
 		if slices.Contains(ids, b.id) {
-			b.state.Rebuild = true
-			if err := b.save(); err != nil {
+			if err := b.update(ctx, func() error {
+				b.state.Rebuild = true
+				return b.save()
+			}); err != nil {
 				return err
 			}
 			return errConflict
 		}
-		b.state.Creating = true
-		if err := b.save(); err != nil {
+		if err := b.update(ctx, func() error {
+			if b.state.Created || b.state.Creating {
+				return nil
+			}
+			b.state.Creating = true
+			return b.save()
+		}); err != nil {
 			return err
 		}
 	}
@@ -110,9 +117,11 @@ func (b *bank) ensureCreated(ctx context.Context) error {
 	if result.BankID != b.id {
 		return errConflict
 	}
-	b.state.Created = true
-	b.state.Creating = false
-	return b.save()
+	return b.update(ctx, func() error {
+		b.state.Created = true
+		b.state.Creating = false
+		return b.save()
+	})
 }
 
 func (e *engine) retain(ctx context.Context, p retainRequest) (receipt, error) {
@@ -133,9 +142,31 @@ func (e *engine) retain(ctx context.Context, p retainRequest) (receipt, error) {
 	key := p.OperationID
 	p.OperationID = ""
 	fingerprint := digest(p)
-	if in := b.state.Intent; in != nil && (in.ID != key || in.Fingerprint == fingerprint) {
-		if err := b.reconcileRetain(ctx, in.ID == key); err != nil {
+	if in := b.state.Intent; in != nil {
+		if in.Kind != "retain" {
+			return receipt{}, errBusy
+		}
+		retry := in.ID == key && in.Fingerprint == fingerprint
+		b.release()
+		retryable, err := b.reconcileRetainUnlocked(ctx, retry)
+		if err != nil {
 			return receipt{}, err
+		}
+		if b.state.Intent != nil {
+			if retry && retryable {
+				if err := b.acquire(ctx); err != nil {
+					return receipt{}, err
+				}
+			} else if retry {
+				return b.pending("retain_operation"), nil
+			} else {
+				return receipt{}, errBusy
+			}
+		}
+		if b.lock == nil {
+			if err := b.acquire(ctx); err != nil {
+				return receipt{}, err
+			}
 		}
 	}
 	d := documentRecord{Source: p.Source, Scope: p.Scope, Visibility: p.Visibility, Categories: p.Categories, Digest: fingerprint, ContentHash: fmt.Sprintf("%x", sha256.Sum256([]byte(p.Content)))}
@@ -156,10 +187,28 @@ func (e *engine) retain(ctx context.Context, p retainRequest) (receipt, error) {
 		// Replay with a different host operation ID still consumes no new work.
 		return b.finish(receipt{DocumentID: id, Revision: d.Source.Revision, Verified: []string{"revision_already_applied"}})
 	}
+	b.release()
 	if err := b.ensureCreated(ctx); err != nil {
 		return b.pending("bank_create"), nil
 	}
 	in := b.state.Intent
+	if in == nil || in.Document == nil || in.DocumentID != id {
+		return receipt{}, stateError()
+	}
+	if !in.Submitting {
+		if err := b.update(ctx, func() error {
+			in := b.state.Intent
+			if in == nil || in.Kind != "retain" || in.ID != key || in.Fingerprint != fingerprint {
+				return errBusy
+			}
+			in.Submitting = true
+			return b.save()
+		}); err != nil {
+			return receipt{}, err
+		}
+		in = b.state.Intent
+	}
+	d = *in.Document
 	item := map[string]any{"content": p.Content, "document_id": id, "update_mode": "replace", "metadata": d.metadata(), "tags": d.tags(), "observation_scopes": "combined"}
 	if p.Context != "" {
 		item["context"] = p.Context
@@ -188,34 +237,64 @@ func (e *engine) retain(ctx context.Context, p retainRequest) (receipt, error) {
 	return b.finishRetain(ctx, op)
 }
 
-// Reconcile under the bank lock. An unresolved retain keeps fencing callers.
-// A retry of the original payload can reuse a UUID whose submission was lost.
-func (b *bank) reconcileRetain(ctx context.Context, retry bool) error {
+// Reconcile without the ledger lock. An unresolved retain remains a writer
+// fence, while normal readers can continue from the committed ledger state.
+func (b *bank) reconcileRetainUnlocked(ctx context.Context, retry bool) (bool, error) {
 	in := b.state.Intent
 	if in == nil || in.Kind != "retain" || b.state.Rebuild {
-		return nil
+		return false, nil
 	}
 	if !b.state.Created {
 		// The ledger must record bank creation before a retain can be submitted.
 		if !retry {
-			return b.abandonRetain(providerOperation{})
+			return false, b.abandonRetainPersist(ctx, in, providerOperation{})
 		}
-		return nil
+		return true, nil
 	}
 	op, err := b.client.operationStatus(ctx, b.path, in.ProviderID)
 	switch {
 	case missing(err) || err == nil && op.Status == "not_found":
 		if !retry {
-			return b.abandonRetain(providerOperation{})
+			return false, b.abandonRetainPersist(ctx, in, providerOperation{})
 		}
+		return true, nil
 	case err == nil && op.Status == "failed":
-		return b.abandonRetain(op)
+		return false, b.abandonRetainPersist(ctx, in, op)
 	case err == nil && op.Status == "completed":
 		_, err := b.finishRetain(ctx, op)
-		return err
+		return false, err
 	}
 	// Cancellation is cooperative in Hindsight. The worker may still be writing.
-	return nil
+	return false, nil
+}
+
+// Some legacy write paths enter reconciliation with the ledger lock held.
+// Release it around provider I/O and reacquire it before returning.
+func (b *bank) reconcileRetain(ctx context.Context, retry bool) error {
+	wasLocked := b.lock != nil
+	if wasLocked {
+		b.release()
+	}
+	_, err := b.reconcileRetainUnlocked(ctx, retry)
+	if wasLocked {
+		if acquireErr := b.acquire(ctx); err == nil {
+			err = acquireErr
+		}
+	}
+	return err
+}
+
+func (b *bank) abandonRetainPersist(ctx context.Context, expected *intent, op providerOperation) error {
+	return b.update(ctx, func() error {
+		current := b.state.Intent
+		if current == nil {
+			return nil
+		}
+		if current.Kind != "retain" || current.ID != expected.ID || current.ProviderID != expected.ProviderID {
+			return errBusy
+		}
+		return b.abandonRetain(op)
+	})
 }
 
 func (b *bank) abandonRetain(op providerOperation) error {
@@ -254,10 +333,28 @@ func (b *bank) finishRetain(ctx context.Context, op providerOperation) (receipt,
 	if _, err := b.readDocument(ctx, d); err != nil {
 		return b.pending("document_readback"), nil
 	}
-	d.Operations = appendOperations(d.Operations, op)
-	b.state.Documents[in.DocumentID] = d
-	b.state.Generation++
-	return b.finish(receipt{DocumentID: in.DocumentID, Revision: d.Source.Revision, ProviderOperation: op.ID, Verified: []string{"operation_completed", "document_readback"}})
+	var result receipt
+	err := b.update(ctx, func() error {
+		current := b.state.Intent
+		if current == nil {
+			if saved, ok := b.state.Receipts[in.ID]; ok && saved.Result.ProviderOperation == op.ID {
+				result = saved.Result
+				return nil
+			}
+			return errBusy
+		}
+		if current.Kind != "retain" || current.Document == nil || current.DocumentID != in.DocumentID || current.ProviderID != in.ProviderID {
+			return errBusy
+		}
+		d := *current.Document
+		d.Operations = appendOperations(d.Operations, op)
+		b.state.Documents[current.DocumentID] = d
+		b.state.Generation++
+		var err error
+		result, err = b.finish(receipt{DocumentID: current.DocumentID, Revision: d.Source.Revision, ProviderOperation: op.ID, Verified: []string{"operation_completed", "document_readback"}})
+		return err
+	})
+	return result, err
 }
 
 func appendOperations(previous []string, op providerOperation) []string {

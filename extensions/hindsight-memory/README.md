@@ -39,11 +39,13 @@ Every candidate request includes `owner_id`, `space_id` (`main` for the main spa
 
 A retention request carries text and the source's explicit classification (`categories`, which can be an empty list for general information). A source's scope, visibility and classification are fixed for its document identity. The host coordinates a purge and new authorized identity for changed disclosure boundaries. Revision fences and tombstones survive a process restart. Each bank has an atomically persisted, locked ledger in the host's extension data directory. The ledger holds identifiers, versions, digests, lineage and receipts; source text and API keys are not stored there. The adapter refuses to open an existing bank as a new writer when the ledger is missing and sends `memory.changed` when an operation is fenced or committed, so the host can invalidate its cached entries.
 
-Recall can use committed records while a retain is pending outside the query's scope or visibility. The adapter checks the ledger again after the provider responds. A pending purge, an overlapping write, or an intervening ledger generation fences the reply.
+Recall and `memory.entries` continue to use committed records while a normal retain is pending. The retain intent and any provider records from that attempt stay excluded until document readback commits the ledger record. A pending purge, rebuild fence, or unverified ledger state blocks the reply.
 
-As of version `0.1.11`, a subsequent retain, an overlapping recall, or a purge can reconcile a pending retain. Completion requires the provider operation and document readback. A missing or failed operation releases the pending fence. Failed attempts remain tracked for deletion, and recall uses verified documents only. Operations still running or with an uncertain outcome keep the fence in place.
+As of version `0.1.11`, a subsequent retain or purge can reconcile a pending retain. Completion requires the provider operation and document readback. A missing or failed operation releases the pending fence. Failed attempts remain tracked for deletion, and reads use committed documents only. Operations still running or with an uncertain outcome keep the writer fence in place without hiding unrelated committed reads.
 
 As of version `0.1.12`, a purge reads only the records this adapter manages, so its cost no longer depends on other data in the bank. A retry of a pending purge may carry a higher `source_revision`.
+
+As of version `0.1.13`, retain releases the ledger lock before bank creation, asynchronous submission, operation polling and document readback. Concurrent reads can query Hindsight without observing `bank_pending`; only committed document records are projected, while purge fences remain strict.
 
 ## Deletion and recovery boundary
 

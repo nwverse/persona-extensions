@@ -211,29 +211,9 @@ func (e *engine) recall(ctx context.Context, p recallRequest) (recallResult, err
 	if err != nil {
 		return result, err
 	}
-	// Retain can wait on the provider while holding the writer lock. The
-	// ledger is replaced atomically, so recall can read its committed state
-	// and check the fence again after the provider responds.
 	b.state, err = b.loadState()
 	if err != nil {
 		return result, err
-	}
-	if in := b.state.Intent; in != nil && in.Kind == "retain" && !b.state.Rebuild && !b.state.recallable(p.access) {
-		locked, err := e.openBank(ctx, p.partition, false)
-		if err != nil {
-			if err != errBusy {
-				return result, err
-			}
-		} else {
-			if !locked.state.recallable(p.access) {
-				err = locked.reconcileRetain(ctx, false)
-			}
-			b.state = locked.state
-			locked.close()
-			if err != nil {
-				return result, err
-			}
-		}
 	}
 	if !b.state.recallable(p.access) {
 		result.Degraded = "bank_pending"
@@ -270,10 +250,14 @@ func (e *engine) recall(ctx context.Context, p recallRequest) (recallResult, err
 	if err != nil {
 		return result, err
 	}
-	if !current.recallable(p.access) || current.Generation != b.state.Generation {
+	if !current.recallable(p.access) {
 		result.Degraded = "bank_pending"
 		return result, nil
 	}
+	// A normal retain may commit while the provider recall is in flight. Use
+	// the newest ledger so only its committed document records authorize the
+	// provider response. Purge tombstones remain a hard fence.
+	b.state = current
 	result.Candidates = b.recallCandidates(p.access, res)
 	if len(result.Candidates) > p.Limit {
 		result.Truncated = true

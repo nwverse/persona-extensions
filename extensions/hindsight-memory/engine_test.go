@@ -71,6 +71,7 @@ type fakeHindsight struct {
 	createHTTPError, retainHTTPError          int
 	operationHTTPError                        int
 	submissions                               int
+	retainStarted                             chan struct{}
 }
 
 func newFake(t *testing.T) (*fakeHindsight, *engine) {
@@ -141,6 +142,13 @@ func (f *fakeHindsight) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if _, exists := b.operations[p.OperationID]; !exists {
 			f.submissions++
+			if f.retainStarted != nil {
+				select {
+				case <-f.retainStarted:
+				default:
+					close(f.retainStarted)
+				}
+			}
 			item := p.Items[0]
 			for id, unit := range b.units {
 				if unit.DocumentID == item.DocumentID {
@@ -1061,7 +1069,7 @@ func retainPendingFixture(t *testing.T, f *fakeHindsight, e *engine, p retainReq
 	ctx := t.Context()
 	if status == "pending" {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, 100*time.Millisecond)
+		ctx, cancel = context.WithTimeout(ctx, 500*time.Millisecond)
 		defer cancel()
 	}
 	r, err := e.retain(ctx, p)
@@ -1156,13 +1164,22 @@ func TestHindsightRecallReconcilesAbandonedRetain(t *testing.T) {
 			}
 			slices.Sort(texts)
 			slices.Sort(want)
+			if status == "completed" {
+				// A completed provider operation is still uncommitted until a
+				// retain retry verifies its document and receipt.
+				want = []string{seed.Content}
+			}
 			if !slices.Equal(texts, want) {
 				t.Fatalf("recall after %s retain: got %v, want %v", status, texts, want)
 			}
 			if status == "completed" {
-				r, err := e.operationReceipt(t.Context(), receiptRequest{access: a, OperationID: p.OperationID})
-				if mustComplete(t, r, err).ProviderOperation != pending.ProviderOperation {
-					t.Fatalf("recall recovered a different operation: %+v", r)
+				r := retainComplete(t, e, p)
+				if r.ProviderOperation != pending.ProviderOperation {
+					t.Fatalf("retain retry generated a different operation: %+v", r)
+				}
+				got = recallFixture(t, e, a)
+				if len(got.Candidates) != 2 {
+					t.Fatalf("committed retain was not visible after retry: %+v", got)
 				}
 			}
 		})
@@ -1211,24 +1228,24 @@ func TestHindsightPurgeReconcilesAbandonedRetain(t *testing.T) {
 	}
 }
 
-func TestHindsightRecallKeepsUnresolvedRetainFenced(t *testing.T) {
+func TestHindsightRecallReadsCommittedDuringUnresolvedRetain(t *testing.T) {
 	f, e := newFake(t)
 	p := fixtureGlobalRetain("chat", "PENDING-FIXTURE", "assistant_only")
 	retainPendingFixture(t, f, e, p, "pending")
 	a := access{partition: p.partition, Scopes: []scope{p.Scope}, Visibility: []string{p.Visibility}}
-	assertFenced := func() {
+	assertReadable := func(want int) {
 		t.Helper()
 		r, err := e.recall(t.Context(), recallRequest{access: a, Query: "fixture", Limit: 10})
-		if err != nil || r.Degraded != "bank_pending" || len(r.Candidates) != 0 {
-			t.Fatalf("unresolved retain was visible: %+v, %v", r, err)
+		if err != nil || r.Degraded != "" || len(r.Candidates) != want {
+			t.Fatalf("unresolved retain read: %+v, %v", r, err)
 		}
 	}
-	assertFenced()
+	assertReadable(0)
 	f.mu.Lock()
 	f.pauseRetain = false
 	f.operationHTTPError = http.StatusServiceUnavailable
 	f.mu.Unlock()
-	assertFenced()
+	assertReadable(0)
 	f.mu.Lock()
 	f.operationHTTPError = 0
 	f.mu.Unlock()
@@ -1236,10 +1253,12 @@ func TestHindsightRecallKeepsUnresolvedRetainFenced(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertFenced()
+	assertReadable(0)
 	locked.close()
+	assertReadable(0)
+	retainComplete(t, e, p)
 	if got := recallFixture(t, e, a); len(got.Candidates) != 1 {
-		t.Fatalf("recall after releasing the writer lock: %+v", got)
+		t.Fatalf("recall after committing the retain: %+v", got)
 	}
 }
 
@@ -1295,23 +1314,22 @@ func TestHindsightEntriesDuringPrivateRetain(t *testing.T) {
 	if err != nil || len(out.Entries) != 1 || out.Entries[0].Text != "SHARED-FIXTURE" {
 		t.Fatalf("shared query during private retain: %+v %v", out, err)
 	}
-	assertFenced := func() {
-		t.Helper()
-		out, err := e.answerEntries(t.Context(), query)
-		if err == nil || len(out.Entries) != 0 {
-			t.Fatalf("fenced query returned entries: %+v %v", out, err)
-		}
-	}
 	in.Visibility = "shared_with_workers"
 	if err := b.save(); err != nil {
 		t.Fatal(err)
 	}
-	assertFenced()
+	out, err = e.answerEntries(t.Context(), query)
+	if err != nil || len(out.Entries) != 1 {
+		t.Fatalf("shared query during normal retain: %+v %v", out, err)
+	}
 	in.Visibility, in.Kind = private.Visibility, "purge"
 	if err := b.save(); err != nil {
 		t.Fatal(err)
 	}
-	assertFenced()
+	out, err = e.answerEntries(t.Context(), query)
+	if err == nil || len(out.Entries) != 0 {
+		t.Fatalf("purge fence was not enforced: %+v %v", out, err)
+	}
 
 	in.Kind = "retain"
 	if err := b.save(); err != nil {
@@ -1325,7 +1343,191 @@ func TestHindsightEntriesDuringPrivateRetain(t *testing.T) {
 		}
 	}
 	f.mu.Unlock()
-	assertFenced()
+	out, err = e.answerEntries(t.Context(), query)
+	if err != nil || len(out.Entries) != 1 {
+		t.Fatalf("generation change during retain blocked reads: %+v %v", out, err)
+	}
+}
+
+func TestHindsightEntriesDuringSlowRetainReturnsCommittedRecords(t *testing.T) {
+	f, e := newFake(t)
+	committed := fixtureGlobalRetain("committed", "COMMITTED-DURING-SLOW-RETAIN", "shared_with_workers")
+	retainComplete(t, e, committed)
+	pending := fixtureGlobalRetain("pending", "UNCOMMITTED-DURING-SLOW-RETAIN", "shared_with_workers")
+	started := make(chan struct{})
+	f.mu.Lock()
+	f.pauseRetain = true
+	f.retainStarted = started
+	f.mu.Unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	done := make(chan struct{})
+	var pendingReceipt receipt
+	var retainErr error
+	go func() {
+		pendingReceipt, retainErr = e.retain(ctx, pending)
+		close(done)
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		cancel()
+		t.Fatal("retain did not reach the slow provider operation")
+	}
+	readCtx, readCancel := context.WithTimeout(t.Context(), time.Second)
+	startedAt := time.Now()
+	out, err := e.answerEntries(readCtx, entriesV2Params("", nil, "slow retain"))
+	readCancel()
+	if elapsed := time.Since(startedAt); elapsed >= 750*time.Millisecond {
+		t.Fatalf("entries waited for retain HTTP work: %s", elapsed)
+	}
+	if err != nil || len(out.Entries) != 1 || out.Entries[0].Text != committed.Content {
+		t.Fatalf("entries during slow retain: %+v %v", out, err)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("slow retain did not return after cancellation")
+	}
+	if retainErr != nil || pendingReceipt.Status != "pending" {
+		t.Fatalf("slow retain receipt: %+v %v", pendingReceipt, retainErr)
+	}
+	f.mu.Lock()
+	f.pauseRetain = false
+	f.retainStarted = nil
+	f.mu.Unlock()
+}
+
+func TestHindsightEntriesFiltersPendingAndFailedRetainArtifacts(t *testing.T) {
+	f, e := newFake(t)
+	committed := fixtureGlobalRetain("committed", "COMMITTED-FILTER-FIXTURE", "shared_with_workers")
+	retainComplete(t, e, committed)
+	pending := fixtureGlobalRetain("pending", "PENDING-FILTER-FIXTURE", "shared_with_workers")
+	started := make(chan struct{})
+	f.mu.Lock()
+	f.pauseRetain = true
+	f.retainStarted = started
+	f.mu.Unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	done := make(chan struct{})
+	var pendingReceipt receipt
+	var pendingErr error
+	go func() {
+		pendingReceipt, pendingErr = e.retain(ctx, pending)
+		close(done)
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		cancel()
+		t.Fatal("pending retain did not reach the provider")
+	}
+	out, err := e.answerEntries(t.Context(), entriesV2Params("", nil, "filter"))
+	if err != nil || len(out.Entries) != 1 || out.Entries[0].Text != committed.Content {
+		t.Fatalf("pending retain leaked into entries: %+v %v", out, err)
+	}
+	cancel()
+	<-done
+	if pendingErr != nil || pendingReceipt.Status != "pending" {
+		t.Fatalf("pending retain receipt: %+v %v", pendingReceipt, pendingErr)
+	}
+	f.mu.Lock()
+	f.pauseRetain = false
+	f.retainStarted = nil
+	f.failedRetain = true
+	f.mu.Unlock()
+	bank, err := e.openBank(t.Context(), pending.partition, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bank.abandonRetain(providerOperation{ID: pendingReceipt.ProviderOperation, Status: "failed"}); err != nil {
+		bank.close()
+		t.Fatal(err)
+	}
+	bank.close()
+	failed := fixtureGlobalRetain("failed", "FAILED-FILTER-FIXTURE", "shared_with_workers")
+	failedReceipt, err := e.retain(t.Context(), failed)
+	if err != nil || failedReceipt.Status != "pending" {
+		t.Fatalf("failed retain did not leave a pending receipt: %+v %v", failedReceipt, err)
+	}
+	f.mu.Lock()
+	f.failedRetain = false
+	f.mu.Unlock()
+	bank, err = e.openBank(t.Context(), failed.partition, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bank.reconcileRetain(t.Context(), false); err != nil {
+		bank.close()
+		t.Fatal(err)
+	}
+	bank.close()
+	out, err = e.answerEntries(t.Context(), entriesV2Params("", nil, "filter"))
+	if err != nil || len(out.Entries) != 1 || out.Entries[0].Text != committed.Content {
+		t.Fatalf("failed retain artifact leaked into entries: %+v %v", out, err)
+	}
+}
+
+func TestHindsightEntriesBlockedDuringPurgeIntent(t *testing.T) {
+	f, e := newFake(t)
+	committed := fixtureGlobalRetain("purge-fence", "PURGE-FENCE-FIXTURE", "shared_with_workers")
+	receipt := retainComplete(t, e, committed)
+	bank, err := e.openBank(t.Context(), committed.partition, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := bank.state.Documents[receipt.DocumentID]
+	if err := bank.begin(&intent{Kind: "purge", ID: "purge-fence", Fingerprint: "purge-fence", Scope: doc.Scope, Visibility: doc.Visibility, DocumentID: receipt.DocumentID, Document: &doc}); err != nil {
+		bank.close()
+		t.Fatal(err)
+	}
+	bank.release()
+	before := len(f.recallBodies)
+	out, err := e.answerEntries(t.Context(), entriesV2Params("", nil, "purge fence"))
+	if err == nil || len(out.Entries) != 0 {
+		t.Fatalf("purge intent did not block entries: %+v %v", out, err)
+	}
+	f.mu.Lock()
+	after := len(f.recallBodies)
+	f.mu.Unlock()
+	if after != before {
+		t.Fatal("purge fence still queried Hindsight")
+	}
+}
+
+func TestHindsightRetainSingleFlightWhileEntriesRead(t *testing.T) {
+	f, e := newFake(t)
+	retainComplete(t, e, fixtureGlobalRetain("seed", "SINGLE-FLIGHT-SEED", "shared_with_workers"))
+	first := fixtureGlobalRetain("first", "SINGLE-FLIGHT-FIRST", "shared_with_workers")
+	started := make(chan struct{})
+	f.mu.Lock()
+	f.pauseRetain = true
+	f.retainStarted = started
+	f.mu.Unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	done := make(chan struct{})
+	go func() {
+		_, _ = e.retain(ctx, first)
+		close(done)
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		cancel()
+		t.Fatal("first retain did not reach the provider")
+	}
+	second := fixtureGlobalRetain("second", "SINGLE-FLIGHT-SECOND", "shared_with_workers")
+	if _, err := e.retain(t.Context(), second); err != errBusy {
+		t.Fatalf("concurrent retain was not fenced: %v", err)
+	}
+	cancel()
+	<-done
+	f.mu.Lock()
+	f.pauseRetain = false
+	f.retainStarted = nil
+	f.mu.Unlock()
+	retainComplete(t, e, first)
+	retainComplete(t, e, second)
 }
 
 func TestHindsightEntriesV1MainSceneRPC(t *testing.T) {

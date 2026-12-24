@@ -206,21 +206,7 @@ func (e *engine) openBank(ctx context.Context, p partition, write bool) (*bank, 
 	if err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(filepath.Dir(b.file), 0700); err != nil {
-		return nil, stateError()
-	}
-	lock, err := os.OpenFile(b.file+".lock", os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return nil, stateError()
-	}
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		lock.Close()
-		return nil, errBusy
-	}
-	b.lock = lock
-	b.state, err = b.loadState()
-	if err != nil {
-		b.close()
+	if err := b.acquire(ctx); err != nil {
 		return nil, err
 	}
 	return b, nil
@@ -252,7 +238,50 @@ func stateError() error {
 	return &ext.Error{Code: "failed", Message: "The Hindsight operation ledger could not be read or saved."}
 }
 
-func (b *bank) close() { _ = b.lock.Close() }
+func (b *bank) acquire(ctx context.Context) error {
+	if b.lock != nil {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(b.file), 0700); err != nil {
+		return stateError()
+	}
+	lock, err := os.OpenFile(b.file+".lock", os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return stateError()
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = lock.Close()
+		return errBusy
+	}
+	state, err := b.loadState()
+	if err != nil {
+		_ = lock.Close()
+		return err
+	}
+	b.lock, b.state = lock, state
+	return nil
+}
+
+func (b *bank) release() {
+	if b.lock == nil {
+		return
+	}
+	_ = b.lock.Close()
+	b.lock = nil
+}
+
+func (b *bank) close() { b.release() }
+
+func (b *bank) update(ctx context.Context, fn func() error) error {
+	if err := b.acquire(ctx); err != nil {
+		return err
+	}
+	defer b.release()
+	return fn()
+}
 
 func (b *bank) save() error {
 	raw, err := json.Marshal(b.state)
@@ -284,15 +313,17 @@ func (b *bank) save() error {
 }
 
 func (b *bank) readable() error {
-	if b.state.Rebuild || b.state.Intent != nil {
+	if b.state.Rebuild || (b.state.Intent != nil && b.state.Intent.Kind != "retain") {
 		return errBusy
 	}
 	return nil
 }
 
-func (s bankState) recallable(a access) bool {
-	pending := s.Intent
-	return !s.Rebuild && (pending == nil || (pending.Kind == "retain" && !a.permits(pending.Scope, pending.Visibility)))
+func (s bankState) recallable(_ access) bool {
+	if s.Rebuild {
+		return false
+	}
+	return s.Intent == nil || s.Intent.Kind == "retain"
 }
 
 func (b *bank) previous(id, fingerprint string, s scope, v string) (receipt, bool, error) {
