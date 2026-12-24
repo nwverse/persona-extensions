@@ -72,7 +72,7 @@ func (d documentRecord) matchesMetadata(m map[string]string) bool {
 func (b *bank) readDocument(ctx context.Context, d documentRecord) (providerDocument, error) {
 	var doc providerDocument
 	err := b.client.request(ctx, http.MethodGet, b.path+"/documents/"+d.Source.documentID(), nil, &doc)
-	if err == nil && (doc.ID != d.Source.documentID() || doc.BankID != b.id || doc.ContentHash != d.ContentHash || !d.matchesMetadata(doc.Metadata) || !hasTags(doc.Tags, d.tags())) {
+	if missing(err) || err == nil && (doc.ID != d.Source.documentID() || doc.BankID != b.id || doc.ContentHash != d.ContentHash || !d.matchesMetadata(doc.Metadata) || !hasTags(doc.Tags, d.tags())) {
 		err = errConflict
 	}
 	return doc, err

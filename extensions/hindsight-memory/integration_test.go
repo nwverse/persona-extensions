@@ -267,7 +267,7 @@ func TestHindsightLiveLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	units, err := bank.allMemories(ctx)
+	units, err := bank.managedMemories(ctx)
 	bank.close()
 	if err != nil {
 		t.Fatal(err)

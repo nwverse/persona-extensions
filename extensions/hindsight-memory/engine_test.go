@@ -189,7 +189,7 @@ func (f *fakeHindsight) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	case suffix == "/memories/list":
 		units := []providerMemory{}
 		for _, m := range b.units {
-			if m.State == r.URL.Query().Get("state") {
+			if m.State == r.URL.Query().Get("state") && hasTags(m.Tags, r.URL.Query()["tags"]) {
 				units = append(units, m)
 			}
 		}
@@ -562,6 +562,71 @@ func TestHindsightPurgeReadbackAndRetry(t *testing.T) {
 	}
 	if len(b.docs) != 0 || len(b.units) != 0 || len(b.models) != 0 || len(b.histories) != 0 || len(b.operations) != 0 {
 		t.Fatal("purge left provider data")
+	}
+}
+
+func TestHindsightPurgeResumesAmongUnmanagedRecords(t *testing.T) {
+	f, e := newFake(t)
+	p := fixtureRetain("alpha", "source", "atlas", "JADE-842", 1)
+	r := retainComplete(t, e, p)
+	model := reflectRequest{partition: p.partition, OperationID: "model-create", ModelID: "summary", Scope: p.Scope, Visibility: p.Visibility, Revision: 1, Name: "Summary", Query: "Gate code"}
+	mr, err := e.reflect(t.Context(), model)
+	mustComplete(t, mr, err)
+	f.mu.Lock()
+	b := f.banks[r.BankID]
+	// Another writer's observation has lost its source fact.
+	b.units["imported"] = providerMemory{ID: "imported", DocumentID: "imported", Text: "Imported", Type: "observation", SourceUnits: []string{"gone"}, State: "valid"}
+	f.keepModelHistory = true
+	f.mu.Unlock()
+	purge := purgeRequest{partition: p.partition, PurgeID: "forget", Source: p.Source, Scope: p.Scope, Visibility: p.Visibility}
+	pr, err := e.purge(t.Context(), purge)
+	if err != nil || !slices.Contains(pr.Pending, "mental_model_delete_readback") {
+		t.Fatalf("expected a pending purge: %+v, %v", pr, err)
+	}
+	f.mu.Lock()
+	f.keepModelHistory = false
+	f.mu.Unlock()
+	// The host has since seen later events of the deleted source.
+	purge.Source.Revision = 7
+	pr, err = e.purge(t.Context(), purge)
+	if mustComplete(t, pr, err).Revision != 7 {
+		t.Fatalf("resumed purge: %+v", pr)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, kept := b.units["imported"]; !kept || len(b.units) != 1 {
+		t.Fatalf("purge touched unmanaged records: %+v", b.units)
+	}
+}
+
+func TestHindsightInspectReportsUnverifiedDocument(t *testing.T) {
+	f, e := newFake(t)
+	inspect := func(p retainRequest) error {
+		a := access{partition: p.partition, Scopes: []scope{p.Scope}, Visibility: []string{p.Visibility}}
+		_, err := e.inspect(t.Context(), inspectRequest{access: a, Kind: "document", ID: p.Source.documentID()})
+		return err
+	}
+	lost := fixtureGlobalRetain("lost", "LOST-FIXTURE", "assistant_only")
+	r := retainComplete(t, e, lost)
+	partial := fixtureGlobalRetain("partial", "PARTIAL-FIXTURE", "assistant_only")
+	retainPendingFixture(t, f, e, partial, "failed")
+	f.mu.Lock()
+	b := f.banks[r.BankID]
+	delete(b.docs, r.DocumentID)
+	maps.DeleteFunc(b.units, func(_ string, m providerMemory) bool { return m.DocumentID == r.DocumentID })
+	f.mu.Unlock()
+	for _, p := range []retainRequest{lost, partial} {
+		if err := inspect(p); err != errConflict {
+			t.Fatalf("%s hid its data from the purge: %v", p.Source.ID, err)
+		}
+		pr, err := e.purge(t.Context(), purgeRequest{partition: p.partition, PurgeID: "forget-" + p.Source.ID, Source: p.Source, Scope: p.Scope, Visibility: p.Visibility})
+		mustComplete(t, pr, err)
+		if err := inspect(p); err != errDenied {
+			t.Fatalf("%s remained after purge: %v", p.Source.ID, err)
+		}
+	}
+	if err := inspect(fixtureGlobalRetain("never-sent", "x", "assistant_only")); err != errDenied {
+		t.Fatalf("unknown document: %v", err)
 	}
 }
 

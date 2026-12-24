@@ -32,7 +32,7 @@ Every candidate request includes `owner_id`, `space_id` (`main` for the main spa
 | `memory.retain` | Upsert a source segment with a positive monotonic `source_revision`. The document ID is derived from `source_id` and optional `segment`, independent of revision. The adapter persists a provider UUID for each attempt before submitting an asynchronous replacement, polls it, and verifies the document hash and metadata before committing a receipt. Retrying an unresolved submission reuses its UUID. A confirmed failure lets a retry submit a new attempt. A conflicting or older revision is rejected. |
 | `memory.recall` | Apply strict compound scope and visibility filters and verify returned document metadata and observation parents against the local authorization/lineage ledger. When all of an observation's source facts are also authorized results, return their full text once at the first linked rank. Return provenance and a version for each candidate. An unavailable provider yields an empty degraded response. |
 | `memory.reflect` | Create or fully refresh a scoped mental model with explicit strict tags, no scheduled refresh, and no retrieval from other mental models. The model definition is fixed for its identity, and revisions use compare-and-set. Changes to source data invalidate the previously recorded model generation. |
-| `memory.inspect` | Read a specific authorized document, source fact, observation, or mental model, with source references and revisions; supported document/model history is opt-in. |
+| `memory.inspect` | Read a specific authorized document, source fact, observation, or mental model, with source references and revisions; supported document/model history is opt-in. A tracked document without a verified copy, such as a failed write, returns `conflict`. `forbidden` means that the ledger holds nothing to purge. |
 | `memory.mutate` | Edit or invalidate a source fact using its inspected revision and an idempotent operation ID. The remote state is read back before the new receipt is committed. |
 | `memory.purge` | Fence the bank, drain its jobs, persist reverse lineage, delete the target document, explicitly delete affected mental models, and verify absence from memory detail/list, observation history, strict recall, model detail/history and tracked operation records. |
 | `memory.receipt` | Read the stored completed or pending receipt for an authorized operation. Retry the original request to resume a pending operation. |
@@ -42,6 +42,8 @@ A retention request carries text and the source's explicit classification (`cate
 Recall can use committed records while a retain is pending outside the query's scope or visibility. The adapter checks the ledger again after the provider responds. A pending purge, an overlapping write, or an intervening ledger generation fences the reply.
 
 As of version `0.1.11`, a subsequent retain, an overlapping recall, or a purge can reconcile a pending retain. Completion requires the provider operation and document readback. A missing or failed operation releases the pending fence. Failed attempts remain tracked for deletion, and recall uses verified documents only. Operations still running or with an uncertain outcome keep the fence in place.
+
+As of version `0.1.12`, a purge reads only the records this adapter manages, so its cost no longer depends on other data in the bank. A retry of a pending purge may carry a higher `source_revision`.
 
 ## Deletion and recovery boundary
 

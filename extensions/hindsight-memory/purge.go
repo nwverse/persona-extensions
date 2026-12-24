@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"maps"
 	"net/http"
+	"net/url"
 	"slices"
 	"time"
 )
@@ -24,14 +26,13 @@ type purgePlan struct {
 
 // List the complete collection. Incomplete or inconsistent pagination cannot
 // establish the reverse lineage needed to issue a deletion receipt.
-func listAll[T any](ctx context.Context, b *bank, path, state string) ([]T, error) {
-	const pageSize = 100
+func listAll[T any](ctx context.Context, b *bank, path string, filter url.Values) ([]T, error) {
+	const pageSize = 1000
 	var result []T
+	total := -1
 	for offset := 0; ; {
 		query := listQuery(pageSize, offset)
-		if state != "" {
-			query.Set("state", state)
-		}
+		maps.Copy(query, filter)
 		var page struct {
 			Items  []T  `json:"items"`
 			Total  *int `json:"total"`
@@ -40,9 +41,10 @@ func listAll[T any](ctx context.Context, b *bank, path, state string) ([]T, erro
 		if err := b.client.request(ctx, http.MethodGet, b.path+path+"?"+query.Encode(), nil, &page); err != nil {
 			return nil, err
 		}
-		if page.Total == nil || page.Offset != offset || *page.Total > 100000 || offset+len(page.Items) > *page.Total {
+		if page.Total == nil || page.Offset != offset || *page.Total > 100000 || offset+len(page.Items) > *page.Total || (total >= 0 && *page.Total != total) {
 			return nil, errConflict
 		}
+		total = *page.Total
 		result = append(result, page.Items...)
 		offset += len(page.Items)
 		if offset == *page.Total {
@@ -54,16 +56,19 @@ func listAll[T any](ctx context.Context, b *bank, path, state string) ([]T, erro
 	}
 }
 
-func (b *bank) allMemories(ctx context.Context) ([]providerMemory, error) {
-	valid, err := listAll[providerMemory](ctx, b, "/memories/list", "valid")
-	if err != nil {
-		return nil, err
+// managedMemories lists what this adapter wrote. Observations keep the tags of
+// their source facts ("combined" scopes), so other records in the bank cannot
+// derive from a managed document. They can outnumber the managed ones by far.
+func (b *bank) managedMemories(ctx context.Context) ([]providerMemory, error) {
+	var units []providerMemory
+	for _, state := range []string{"valid", "invalidated"} {
+		page, err := listAll[providerMemory](ctx, b, "/memories/list", url.Values{"state": {state}, "tags": {managedTag}, "tags_match": {"all_strict"}})
+		if err != nil {
+			return nil, err
+		}
+		units = append(units, page...)
 	}
-	archived, err := listAll[providerMemory](ctx, b, "/memories/list", "invalidated")
-	if err != nil {
-		return nil, err
-	}
-	return append(valid, archived...), nil
+	return units, nil
 }
 
 func (b *bank) drain(ctx context.Context) error {
@@ -97,7 +102,7 @@ func (b *bank) drain(ctx context.Context) error {
 func (b *bank) planPurge(ctx context.Context, doc documentRecord) (*purgePlan, error) {
 	plan := &purgePlan{Operations: slices.Clone(doc.Operations)}
 	id := doc.Source.documentID()
-	units, err := b.allMemories(ctx)
+	units, err := b.managedMemories(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -133,7 +138,7 @@ func (b *bank) planPurge(ctx context.Context, doc documentRecord) (*purgePlan, e
 			return nil, errConflict
 		}
 	}
-	models, err := listAll[providerModel](ctx, b, "/mental-models", "")
+	models, err := listAll[providerModel](ctx, b, "/mental-models", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -194,8 +199,11 @@ func (e *engine) purge(ctx context.Context, p purgeRequest) (receipt, error) {
 	}
 	id := p.Source.documentID()
 	key := p.PurgeID
-	p.PurgeID = ""
-	fingerprint := digest(p)
+	// The tombstone covers the whole document. The host can raise the revision
+	// while it retries, and must still resume the same purge.
+	target := p
+	target.PurgeID, target.Source.Revision = "", 0
+	fingerprint := digest(target)
 	if r, replay, err := b.previous(key, fingerprint, p.Scope, p.Visibility); replay || err != nil {
 		return r, err
 	}
@@ -277,7 +285,7 @@ func (e *engine) purge(ctx context.Context, p purgeRequest) (receipt, error) {
 			return b.pending("observation_delete_readback"), nil
 		}
 	}
-	remaining, err := b.allMemories(ctx)
+	remaining, err := b.managedMemories(ctx)
 	if err != nil {
 		return b.pending("memory_list_readback"), nil
 	}

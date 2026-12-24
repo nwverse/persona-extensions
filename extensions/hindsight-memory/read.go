@@ -326,8 +326,13 @@ func (e *engine) inspect(ctx context.Context, p inspectRequest) (inspectResult, 
 	switch p.Kind {
 	case "document":
 		d, ok := b.state.Documents[p.ID]
-		if !ok || !d.committed() || !p.access.permits(d.Scope, d.Visibility) {
+		if !ok || d.Purged || !p.access.permits(d.Scope, d.Visibility) {
 			return out, errDenied
+		}
+		if d.Uncommitted {
+			// A failed write can leave partial data. Denying it would tell
+			// the host that there is nothing to purge.
+			return out, errConflict
 		}
 		doc, err := b.readDocument(ctx, d)
 		if err != nil {
