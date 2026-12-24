@@ -140,6 +140,7 @@ func newKBCacheTestCurator(t *testing.T, st *store.Store, src kbsrc.Source) *Cur
 }
 
 func kbTestStats(c *Curator) kbProjectsFetchStats {
+	c.kbEnsure()
 	c.kbMu.Lock()
 	defer c.kbMu.Unlock()
 	return c.kb.stats

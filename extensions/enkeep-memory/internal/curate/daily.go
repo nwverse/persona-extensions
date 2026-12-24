@@ -212,6 +212,7 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 	live := c.Live
 	if dry {
 		live = nil // a trial on the curator's copy is not the curator's run
+		ctx = withDryRunContext(ctx)
 	}
 	live.begin("daily", day, c.now())
 	defer live.end()
@@ -407,7 +408,18 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 		m = metered
 	}
 	// 0. Who is who (3.2): the intersection list counts the day's dealings, the attribution checks sample it.
+	if cp != nil {
+		// The ledger cache write may have been staged in the transaction that never committed; the S1 snapshot
+		// is the resume path's copy and prevents another full project fan-out.
+		c.adoptResumeKBProjects(cp.stage1().KBProjects)
+	}
 	known := c.knownEntities(ioCtx)
+	if err := ctx.Err(); err != nil {
+		return nil, err // stopped during the entity reads; the checkpoint keeps the first read's frame
+	}
+	if cp != nil {
+		cp.writeStage1(false, func(s1 *dailyStage1) { s1.KBProjects = c.kbProjectsCacheSnapshot() })
+	}
 	if !dry {
 		c.observeContacts(ioCtx, day, units)
 		c.checkSpeakers(day, units)
@@ -843,7 +855,7 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 		usage.Flush(c.St)
 		c.St.Unlock()
 		stLocked = false
-		cerr := c.consolidateExec(ctx, cp.model(cm), day, run, histTouched, true, false)
+		cerr := c.consolidateExec(ctx, cp.model(cm), day, run, histTouched, true, true)
 		c.St.Lock()
 		stLocked = true
 		if cerr != nil {
@@ -1313,30 +1325,38 @@ func (c *Curator) fetchKnownEntities(ctx context.Context, k7, k7group bool, cont
 		}
 	}
 	if c.Src != nil {
-		for _, kind := range []string{"people", "projects"} {
-			es, err := c.src(ctx).List(ctx, kind)
-			if err != nil {
-				continue
-			}
+		// People are listed once; project metadata comes from the shared incremental cache, whose entries
+		// carry the aliases this table needs. A cold cache still resolves missing or changed projects with
+		// bounded concurrency, while a warm cache and a resumed pass issue no per-project Gets.
+		if ctx.Err() != nil {
+			return k
+		}
+		if es, err := c.src(ctx).List(ctx, "people"); err == nil {
 			for _, e := range es {
-				if kind == "people" {
-					k.people[e.ID] = e.Name
-				} else {
-					k.projects[e.ID] = e.Name
+				if ctx.Err() != nil {
+					return k
 				}
-				index(e.Name, kind+"/"+e.ID)
+				k.people[e.ID] = e.Name
+				index(e.Name, "people/"+e.ID)
 			}
 		}
-		// Aliases: every project's (a few dozen reads), and the people's the speaker resolution already read (members of
-		// the units seen, the intersection list among them): never a read for each of ten thousand people.
-		for _, id := range sortedKeys(k.projects) {
-			names := []string{k.projects[id]}
-			if d, err := c.src(ctx).Get(ctx, "projects", id); err == nil {
-				for _, a := range kbsrc.DecodeMeta(d).Aliases {
-					if !graphGeneric(a) {
-						index(a, "projects/"+id)
-						names = append(names, a)
-					}
+		if ctx.Err() != nil {
+			return k
+		}
+		for i, p := range c.kbProjects(ctx) {
+			if i%32 == 0 && ctx.Err() != nil {
+				return k
+			}
+			if p.ID == "" {
+				continue
+			}
+			k.projects[p.ID] = p.Name
+			index(p.Name, "projects/"+p.ID)
+			names := []string{p.Name}
+			for _, a := range p.Aliases {
+				if !graphGeneric(a) {
+					index(a, "projects/"+p.ID)
+					names = append(names, a)
 				}
 			}
 			for _, n := range names {
@@ -1357,7 +1377,7 @@ func (c *Curator) fetchKnownEntities(ctx context.Context, k7, k7group bool, cont
 		}
 	}
 	w.mu.Unlock()
-	if c.Src != nil {
+	if c.Src != nil && ctx.Err() == nil {
 		k.weak = c.speakerOwner(ctx).Weak
 	}
 	return k

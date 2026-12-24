@@ -647,14 +647,17 @@ type ColdEntryBatchLookup struct {
 	initDone  bool
 	closed    bool
 	useSparse bool
-	idxFile   *os.File
-	idxBlocks []coldIndexBlock
-	idxBuf    []byte
-	offsets   map[string]coldEntryOffset
-	fallback  map[string]*entry.Entry
-	entryFile *os.File
-	evFile    *os.File
-	buf       []byte
+	// evidenceDone is false for a legacy offset index until an evidence-bearing lookup actually needs the
+	// evidence offsets. Recall candidate reads pass withEvidence=false, so they never scan the evidence segment.
+	evidenceDone bool
+	idxFile      *os.File
+	idxBlocks    []coldIndexBlock
+	idxBuf       []byte
+	offsets      map[string]coldEntryOffset
+	fallback     map[string]*entry.Entry
+	entryFile    *os.File
+	evFile       *os.File
+	buf          []byte
 }
 
 // NewColdEntryBatchLookup prepares a lazy, pass-scoped batch reader over s's
@@ -758,28 +761,50 @@ func (l *ColdEntryBatchLookup) buildIndexLocked() {
 		return
 	}
 	l.entryFile = ef
-	if evSeg := l.cs.man.segment(coldKindEvidence); evSeg != nil {
-		_ = l.cs.streamSegmentWithOffset(coldKindEvidence, func(off int64, line []byte) error {
-			if id := extractColdRecordID(line); id != "" {
-				if loc, ok := offsets[id]; ok && loc.evLen == 0 {
-					loc.evOff = off
-					loc.evLen = len(line)
-					offsets[id] = loc
-				}
-			}
-			return nil
-		})
-		if f, err := os.Open(l.cs.path(evSeg)); err == nil {
-			l.evFile = f
-		}
-	}
 	l.offsets = offsets
+	l.evidenceDone = false
 }
 
-// Lookup resolves a single cold entry (with evidence) by ID using O(1) ReadAt
-// against the indexed segment offsets, returning nil with zero disk scan for
-// absent IDs or after Close.
+// ensureEvidenceOffsetsLocked adds evidence positions to a legacy offset index on first use. The sparse
+// entries_index already carries them, so indexed tiers never perform this scan.
+func (l *ColdEntryBatchLookup) ensureEvidenceOffsetsLocked() {
+	if l.evidenceDone || l.useSparse || l.cs == nil || l.cs.man == nil {
+		l.evidenceDone = true
+		return
+	}
+	l.evidenceDone = true
+	evSeg := l.cs.man.segment(coldKindEvidence)
+	if evSeg == nil || l.offsets == nil {
+		return
+	}
+	_ = l.cs.streamSegmentWithOffset(coldKindEvidence, func(off int64, line []byte) error {
+		if id := extractColdRecordID(line); id != "" {
+			if loc, ok := l.offsets[id]; ok && loc.evLen == 0 {
+				loc.evOff = off
+				loc.evLen = len(line)
+				l.offsets[id] = loc
+			}
+		}
+		return nil
+	})
+	if f, err := os.Open(l.cs.path(evSeg)); err == nil {
+		l.evFile = f
+	}
+}
+
+// Lookup resolves a single cold entry with evidence by ID using O(1) ReadAt against the indexed segment
+// offsets, returning nil with zero entry-segment scan for absent IDs or after Close.
 func (l *ColdEntryBatchLookup) Lookup(id string) *entry.Entry {
+	return l.lookup(id, true)
+}
+
+// LookupWithoutEvidence resolves only the entry record. Recall ranking and consolidation prompt construction
+// do not read candidate evidence, so this avoids opening the evidence segment and decoding its rows.
+func (l *ColdEntryBatchLookup) LookupWithoutEvidence(id string) *entry.Entry {
+	return l.lookup(id, false)
+}
+
+func (l *ColdEntryBatchLookup) lookup(id string, withEvidence bool) *entry.Entry {
 	if l == nil || l.st == nil {
 		return nil
 	}
@@ -816,6 +841,9 @@ func (l *ColdEntryBatchLookup) Lookup(id string) *entry.Entry {
 	if !l.initDone {
 		l.ensureInitLocked()
 	}
+	if withEvidence {
+		l.ensureEvidenceOffsetsLocked()
+	}
 	loc, ok := l.lookupOffsetLocked(id)
 	if !ok || loc.entryLen <= 0 || loc.entryLen > coldSegMaxLine || l.entryFile == nil {
 		return nil
@@ -833,7 +861,7 @@ func (l *ColdEntryBatchLookup) Lookup(id string) *entry.Entry {
 	if err := json.Unmarshal(bytes.TrimSpace(l.buf[:n]), e); err != nil || e.ID != id {
 		return nil
 	}
-	if loc.evLen > 0 && loc.evLen <= coldSegMaxLine {
+	if loc.evLen > 0 && loc.evLen <= coldSegMaxLine && withEvidence {
 		evFile := l.ensureEvidenceFileLocked()
 		if evFile == nil {
 			return nil
@@ -882,6 +910,7 @@ func (l *ColdEntryBatchLookup) Close() {
 	l.offsets = nil
 	l.fallback = nil
 	l.buf = nil
+	l.evidenceDone = false
 }
 
 // ColdEntriesForPerson fetches cold-tier entries belonging to persons or aliasTokens on demand (zero steady RAM).

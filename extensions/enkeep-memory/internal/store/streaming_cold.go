@@ -142,6 +142,9 @@ func (s *State) StreamColdEntries(withEvidence bool, fn func(e *entry.Entry) err
 	if s == nil || s.coldStore == nil {
 		return nil
 	}
+	if s.ColdStreamHook != nil {
+		s.ColdStreamHook()
+	}
 	wrap := func(e *entry.Entry) error {
 		if e == nil || e.ID == "" || s.Entries[e.ID] != nil {
 			return nil // hot wins

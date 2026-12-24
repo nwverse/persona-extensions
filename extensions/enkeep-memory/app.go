@@ -102,6 +102,8 @@ type app struct {
 	selfCardFreezeMu       sync.Mutex
 	selfCardFreezeCache    *selfCardFreezeCacheEntry
 	lastFast               time.Time          // the correction fast path's last look (curate.RunFast)
+	fastFailures           int                // consecutive scheduled fast-path failures; a success resets it
+	fastBackoffUntil       time.Time          // do not start another scheduled fast look before this time
 	fastRunning            bool               // true while RunFast executes concurrently with Daily/Weekly
 	fastScheduled          bool               // true while an async first run waits for its startup delay or starts
 	fastCancel             context.CancelFunc // cancels the scheduled or running fast path
@@ -998,7 +1000,62 @@ func (a *app) schedule(ctx context.Context) {
 const (
 	fastRunDefaultTimeout = 5 * time.Minute
 	fastStartupDailyYield = 30 * time.Second
+	fastBackoffMax        = time.Hour
 )
+
+// fastFailureBackoff grows the pause after each consecutive failed fast look: twice the regular cadence after
+// the first failure, then 4x, 8x, ... capped at one hour. A slow or unavailable knowledge base therefore does
+// not get rescanned from the beginning every regular interval.
+func fastFailureBackoff(base time.Duration, failures int) time.Duration {
+	if base <= 0 || failures <= 0 {
+		return 0
+	}
+	d := base
+	for i := 0; i < failures; i++ {
+		if d >= fastBackoffMax/2 {
+			return fastBackoffMax
+		}
+		d *= 2
+	}
+	return min(d, fastBackoffMax)
+}
+
+// fastScheduleNow is the scheduler's clock: tests can pin it through Curator.Now.
+func (a *app) fastScheduleNow() time.Time {
+	if a.c != nil && a.c.Now != nil {
+		return a.c.Now()
+	}
+	return time.Now()
+}
+
+func (a *app) recordFastResult(err error, cancelled bool) {
+	now := a.fastScheduleNow()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if cancelled {
+		return // shutdown, drain and hot-pause cancellation neither penalize nor clear the streak
+	}
+	if err == nil {
+		a.fastFailures = 0
+		a.fastBackoffUntil = time.Time{}
+		return
+	}
+	a.fastFailures++
+	base := time.Duration(0)
+	if a.c != nil {
+		base = time.Duration(a.c.Config().FastMinutes) * time.Minute
+	}
+	wait := fastFailureBackoff(base, a.fastFailures)
+	if wait > 0 {
+		a.fastBackoffUntil = now.Add(wait)
+		log.Printf("enkeep-memory: fast path backoff: failure #%d, next look in %s", a.fastFailures, wait)
+	}
+}
+
+// fastDueLocked reports whether the cadence and the failure backoff both allow a new run.
+func (a *app) fastDueLocked(now time.Time, every time.Duration) bool {
+	return now.Sub(a.lastFast) >= every && !now.Before(a.fastBackoffUntil)
+}
 
 // fast runs the correction fast path synchronously (tests and direct callers). Scheduled ticks use scheduleFast so
 // a slow hub read cannot hold up daily scheduling.
@@ -1007,7 +1064,7 @@ func (a *app) fast(ctx context.Context) {
 		return
 	}
 	defer a.endFast()
-	a.executeFast(ctx)
+	_ = a.executeFast(ctx)
 }
 
 func (a *app) beginFast() bool {
@@ -1026,7 +1083,7 @@ func (a *app) endFast() {
 	a.mu.Unlock()
 }
 
-func (a *app) executeFast(ctx context.Context) {
+func (a *app) executeFast(ctx context.Context) error {
 	a.ensureLiveDeltaHooks()
 	var err error
 	if a.fastRun != nil {
@@ -1037,6 +1094,7 @@ func (a *app) executeFast(ctx context.Context) {
 	if err != nil && !errors.Is(err, context.Canceled) {
 		log.Printf("enkeep-memory: fast path: %v", err)
 	}
+	return err
 }
 
 // scheduleFast launches at most one delayed async fast run. The context is cancelled by Close and DrainBackground,
@@ -1087,7 +1145,10 @@ func (a *app) scheduleFast(ctx context.Context, delay time.Duration) {
 		}
 		runCtx, stop := context.WithTimeout(fctx, timeout)
 		defer stop()
-		a.executeFast(runCtx)
+		err := a.executeFast(runCtx)
+		// Shutdown, drain and a hot pause cancel the parent context; they are not downstream failures and
+		// must not push the next scheduled run into backoff.
+		a.recordFastResult(err, fctx.Err() != nil || errors.Is(err, context.Canceled))
 	}()
 }
 
@@ -1504,7 +1565,7 @@ func (a *app) tick(ctx context.Context) {
 		a.mu.Lock()
 		due := false
 		if !draining && !a.draining && !a.isDraining() && !a.runClosed {
-			due = nowFn().Sub(a.lastFast) >= every
+			due = a.fastDueLocked(nowFn(), every)
 			if due {
 				a.lastFast = nowFn()
 			}

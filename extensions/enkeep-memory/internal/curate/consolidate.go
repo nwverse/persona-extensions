@@ -181,7 +181,14 @@ func candidatePool(s *store.State, a *entry.Entry) []*entry.Entry {
 // recallScore computes the consolidation candidate ranking score for existing entry e against action a.
 // Shared by full-corpus recall() and streamingRecallAcc so candidate selection is bit-for-bit identical.
 func recallScore(a *entry.Entry, aBigrams norm.BigramSet, aObjQ string, e *entry.Entry) float64 {
-	v := 3 * norm.JaccardSets(aBigrams, norm.NewBigramSet(e.Text+e.Situation+e.Choice))
+	return recallScoreWithEntryBigrams(a, aBigrams, aObjQ, e, norm.NewBigramSet(e.Text+e.Situation+e.Choice))
+}
+
+// recallScoreWithEntryBigrams is recallScore with the entry's bigram set already built. A streaming round
+// scores one decoded entry against many actions, so computing that set once per entry removes the dominant
+// repeated tokenization cost without changing the floating-point result.
+func recallScoreWithEntryBigrams(a *entry.Entry, aBigrams norm.BigramSet, aObjQ string, e *entry.Entry, eBigrams norm.BigramSet) float64 {
+	v := 3 * norm.JaccardSets(aBigrams, eBigrams)
 	if a.Object != "" && aObjQ == norm.Q(e.Object) {
 		v += 2
 	}
