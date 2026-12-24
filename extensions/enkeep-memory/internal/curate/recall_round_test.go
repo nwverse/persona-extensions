@@ -58,6 +58,17 @@ func buildRecallRoundFixture(t *testing.T, actionCount, coldCount int) (dir, day
 	return dir, day, actionIDs
 }
 
+func openRecallFixtureStore(t *testing.T, dir string) *store.Store {
+	t.Helper()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Lock()
+	t.Cleanup(func() { _ = st.Close() })
+	return st
+}
+
 func recallEntryIDs(entries []*entry.Entry) []string {
 	ids := make([]string, len(entries))
 	for i, e := range entries {

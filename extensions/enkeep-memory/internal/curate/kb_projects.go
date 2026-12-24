@@ -3,6 +3,7 @@ package curate
 import (
 	"context"
 	"errors"
+	"maps"
 	"math/rand"
 	"slices"
 	"sort"
@@ -198,16 +199,25 @@ func (c *Curator) adoptResumeKBProjects(cache *store.KBProjectsCache) {
 	c.kbMu.Lock()
 	defer c.kbMu.Unlock()
 	rt := c.kbRuntimeLocked()
+	// Copy-on-write: a concurrent targeted refresh builds its result from the detached, sorted cache value, never
+	// from rt.entries after releasing kbMu. Mutating the old map in place would race with that reader.
+	var next map[string]store.KBProjectCacheEntry
 	for _, ce := range cache.Entries {
 		if ce.ID == "" {
 			continue
 		}
 		cur, ok := rt.entries[ce.ID]
 		if !ok || kbCacheEntryFetchedAfter(ce, cur) {
+			if next == nil {
+				next = maps.Clone(rt.entries)
+			}
 			ce.Aliases = slices.Clone(ce.Aliases)
 			ce.Dirs = slices.Clone(ce.Dirs)
-			rt.entries[ce.ID] = ce
+			next[ce.ID] = ce
 		}
+	}
+	if next != nil {
+		rt.entries = next
 	}
 	if kbCacheTimestampAfter(cache.FullReconciledAt, rt.fullAt) {
 		rt.fullAt = cache.FullReconciledAt
@@ -592,14 +602,9 @@ func (c *Curator) fetchKBProjectsTargeted(
 	cache := kbCacheValue(rt.fullAt, next)
 	c.kbMu.Unlock()
 
-	ids := make([]string, 0, len(next))
-	for id := range next {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	projects := make([]entry.KBProject, 0, len(ids))
-	for _, id := range ids {
-		ce := next[id]
+	// cache.Entries is a deep-copied, ID-sorted snapshot made under kbMu; do not read next or rt.entries here.
+	projects := make([]entry.KBProject, 0, len(cache.Entries))
+	for _, ce := range cache.Entries {
 		if ce.MergedInto != "" || ce.ID == "" {
 			continue
 		}

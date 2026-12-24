@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/pressure"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
@@ -274,6 +275,12 @@ type streamingRecallAcc struct {
 	total     int
 	globalTop []scoredCand
 	byType    map[string][]scoredCand
+	// scanLarge records that the cold corpus exceeded recallAll when this batch was cloned. removed lists ranked
+	// cold candidates that have since become hot. If one of them is no longer eligible, the top-K proof needs the
+	// next cold candidate, which the bounded lists did not retain; the plan then rescans once.
+	scanLarge   bool
+	removed     []scoredCand
+	needsRescan bool
 }
 
 func newStreamingRecallAcc(a *entry.Entry, top int) *streamingRecallAcc {
@@ -311,16 +318,20 @@ func (acc *streamingRecallAcc) add(s *store.State, e *entry.Entry, eBigrams norm
 }
 
 // cloneForHot copies only the bounded top lists for one model batch. Cold IDs that have since been faulted
-// into the hot tier are dropped; the caller adds their current hot versions in the same pass. When every
-// candidate fit in globalTop (total <= recallAll), total is recomputed from the surviving IDs.
+// into the hot tier are dropped from the cold lists and their current hot versions are added by the caller.
+// total is reduced once per distinct removed ID, so promotions cannot double-count the corpus size or leave the
+// <= recallAll branch selected on a stale count.
 func (acc *streamingRecallAcc) cloneForHot(s *store.State) *streamingRecallAcc {
 	cp := *acc
+	removedByID := map[string]scoredCand{}
 	filter := func(in []scoredCand) []scoredCand {
 		out := make([]scoredCand, 0, len(in))
 		for _, sc := range in {
-			if s == nil || s.Entries[sc.entryID()] == nil {
-				out = append(out, sc)
+			if s != nil && s.Entries[sc.entryID()] != nil {
+				removedByID[sc.entryID()] = sc
+				continue
 			}
+			out = append(out, sc)
 		}
 		return out
 	}
@@ -329,8 +340,11 @@ func (acc *streamingRecallAcc) cloneForHot(s *store.State) *streamingRecallAcc {
 	for tk, xs := range acc.byType {
 		cp.byType[tk] = filter(xs)
 	}
-	if acc.total <= recallAll {
-		cp.total = len(cp.globalTop)
+	cp.scanLarge = acc.total > recallAll
+	cp.total = acc.total - len(removedByID)
+	cp.removed = cp.removed[:0]
+	for _, sc := range removedByID {
+		cp.removed = append(cp.removed, sc)
 	}
 	return &cp
 }
@@ -419,14 +433,18 @@ func feedStreamingRecall(s *store.State, byFacet map[entry.Facet][]*streamingRec
 // current hot entries into cloned top lists, and point-reads the final cold candidates through the entries
 // index (or a pass-scoped offset index for a legacy snapshot). The decoded cold corpus is never retained.
 type streamingRecallPlan struct {
-	s      *store.State
-	top    int
-	accs   map[string]*streamingRecallAcc
-	lookup *store.ColdEntryBatchLookup
+	s       *store.State
+	top     int
+	actions []*entry.Entry
+	accs    map[string]*streamingRecallAcc
+	lookup  *store.ColdEntryBatchLookup
+	// needsRescan is set by recalledFor when a previously ranked cold candidate became ineligible after an
+	// earlier batch's decisions and the bounded top lists cannot supply the next-best replacement.
+	needsRescan bool
 }
 
 func buildStreamingRecallPlan(s *store.State, actions []*entry.Entry, top int) *streamingRecallPlan {
-	p := &streamingRecallPlan{s: s, top: top, accs: make(map[string]*streamingRecallAcc, len(actions))}
+	p := &streamingRecallPlan{s: s, top: top, actions: slices.Clone(actions), accs: make(map[string]*streamingRecallAcc, len(actions))}
 	if s == nil || len(actions) == 0 || !s.HasColdStore() {
 		return p
 	}
@@ -456,6 +474,7 @@ func (p *streamingRecallPlan) recalledFor(actions []*entry.Entry) map[string][]*
 		return out
 	}
 	s := p.s
+	p.needsRescan = false
 	byFacet := map[entry.Facet][]*streamingRecallAcc{}
 	accs := make([]*streamingRecallAcc, 0, len(actions))
 	for _, a := range actions {
@@ -475,6 +494,19 @@ func (p *streamingRecallPlan) recalledFor(actions []*entry.Entry) map[string][]*
 	// Hot entries are cheap to rescan and may have changed since the previous batch's decisions.
 	for _, e := range s.Entries {
 		feedStreamingRecall(s, byFacet, e)
+	}
+	for _, acc := range accs {
+		if !acc.scanLarge {
+			continue
+		}
+		for _, sc := range acc.removed {
+			e := s.Entries[sc.entryID()]
+			if e == nil || !isCandidateFor(e, acc.a) {
+				acc.needsRescan = true
+				p.needsRescan = true
+				break
+			}
+		}
 	}
 	ids := make(map[string][]string, len(accs))
 	needed := map[string]bool{}
@@ -537,6 +569,24 @@ func (p *streamingRecallPlan) recalledFor(actions []*entry.Entry) map[string][]*
 	return out
 }
 
+// refreshFor is recalledFor plus one causal-invalidations rebuild. The rebuild performs another cold scan only
+// when an earlier batch invalidated a ranked cold entry; ordinary promotions of still-live entries need none.
+// It must be called with the store lock held.
+func (p *streamingRecallPlan) refreshFor(actions []*entry.Entry) map[string][]*entry.Entry {
+	out := p.recalledFor(actions)
+	if p == nil || !p.needsRescan {
+		return out
+	}
+	roundActions := p.actions
+	p.Close()
+	fresh := buildStreamingRecallPlan(p.s, roundActions, p.top)
+	p.accs = fresh.accs
+	p.actions = fresh.actions
+	p.lookup = nil
+	out = p.recalledFor(actions)
+	return out
+}
+
 func (p *streamingRecallPlan) Close() {
 	if p != nil && p.lookup != nil {
 		p.lookup.Close()
@@ -559,7 +609,7 @@ func recallStreamingBatch(s *store.State, actions []*entry.Entry, top int) map[s
 	}
 	p := buildStreamingRecallPlan(s, actions, top)
 	defer p.Close()
-	return p.recalledFor(actions)
+	return p.refreshFor(actions)
 }
 
 // ---- Streaming Daily consolidation execution ----------------------------------------------------------------------
@@ -665,7 +715,7 @@ func (c *Curator) consolidateStreamingExec(ctx context.Context, m model.Model, d
 			probeN := min(consolidateBatchItems, len(queue))
 			probe := queue[:probeN]
 			j.lockState()
-			recalled := plan.recalledFor(probe)
+			recalled := plan.refreshFor(probe)
 			batch := consBatchWithRecall(probe, recalled)
 			batchIDs := make([]string, len(batch))
 			for idx, e := range batch {
@@ -673,11 +723,14 @@ func (c *Curator) consolidateStreamingExec(ctx context.Context, m model.Model, d
 			}
 			j.unlockState()
 			queue = queue[len(batch):]
+			cacheMore := multipleFacets || batchNo > 0 || len(queue) > 0 || len(ids) > 0
+			err := j.judgeIDsStreaming(jctx, jobs[i].f, batchIDs, batch, recalled, plan, cacheMore)
 			if len(queue) == 0 {
+				// Keep the plan open until split-batch recursion has finished: both halves re-merge the latest
+				// hot state through it, and a cold-invalidation rebuild may still be required.
 				closePlan()
 			}
-			cacheMore := multipleFacets || batchNo > 0 || len(queue) > 0 || len(ids) > 0
-			if err := j.judgeIDsStreaming(jctx, jobs[i].f, batchIDs, batch, recalled, cacheMore); err != nil {
+			if err != nil {
 				switch {
 				case errors.Is(err, ErrBackgroundPaused):
 					j.setStop(ErrBackgroundPaused)
@@ -699,6 +752,14 @@ func (c *Curator) consolidateStreamingExec(ctx context.Context, m model.Model, d
 	stop := j.getStop()
 	if errors.Is(stop, ErrBackgroundPaused) {
 		return ErrBackgroundPaused
+	}
+	if errors.Is(stop, pressure.ErrSuspended) {
+		// Host-pressure suspension leaves S3 incomplete; returning nil here would let the daily pass mark the
+		// stage done. Prefer the governed context's cause when it has one.
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return stop
 	}
 	if stop != nil && (errors.Is(stop, context.Canceled) || errors.Is(stop, context.DeadlineExceeded)) {
 		if err := ctx.Err(); err != nil {
@@ -916,7 +977,7 @@ func consBatchWithRecall(as []*entry.Entry, recalled map[string][]*entry.Entry) 
 	return as
 }
 
-func (j *consJudge) judgeIDsStreaming(ctx context.Context, f entry.Facet, batchIDs []string, preloaded []*entry.Entry, preRecalled map[string][]*entry.Entry, multiple ...bool) error {
+func (j *consJudge) judgeIDsStreaming(ctx context.Context, f entry.Facet, batchIDs []string, preloaded []*entry.Entry, preRecalled map[string][]*entry.Entry, plan *streamingRecallPlan, multiple ...bool) error {
 	cache := len(multiple) > 0 && multiple[0]
 	if j.checkPause && j.c.BackgroundPaused() {
 		return ErrBackgroundPaused
@@ -961,7 +1022,14 @@ func (j *consJudge) judgeIDsStreaming(ctx context.Context, f entry.Facet, batchI
 	}
 	recalled := preRecalled
 	if recalled == nil {
-		recalled = recallStreamingBatch(s, batch, recallTop)
+		if plan != nil {
+			// Split recursion reaches this point after the first half's decisions were applied. Re-merge the
+			// current hot state (and rebuild the cold top lists once if an invalidation requires it) instead of
+			// reusing the parent batch's frozen candidate map.
+			recalled = plan.refreshFor(batch)
+		} else {
+			recalled = recallStreamingBatch(s, batch, recallTop)
+		}
 	}
 	in := consInput{Facet: string(f), Meaning: facetMeaning[f], Lang: c.language(), Types: c.typeNames(f), Rule: mergeRule[f], Entries: []consEntry{}}
 	local := map[string]string{}
@@ -1019,10 +1087,10 @@ func (j *consJudge) judgeIDsStreaming(ctx context.Context, f entry.Facet, batchI
 		}
 		j.unlockState()
 		half := len(liveIDs) / 2
-		if err := j.judgeIDsStreaming(ctx, f, liveIDs[:half], nil, preRecalled, multiple...); err != nil {
+		if err := j.judgeIDsStreaming(ctx, f, liveIDs[:half], nil, nil, plan, multiple...); err != nil {
 			return err
 		}
-		return j.judgeIDsStreaming(ctx, f, liveIDs[half:], nil, preRecalled, multiple...)
+		return j.judgeIDsStreaming(ctx, f, liveIDs[half:], nil, nil, plan, multiple...)
 	}
 	if err != nil {
 		return err
