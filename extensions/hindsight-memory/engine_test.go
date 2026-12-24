@@ -787,6 +787,92 @@ func TestHindsightEntriesV2RPCEnvelope(t *testing.T) {
 	}
 }
 
+func TestHindsightEntriesAssistantOnlyVisibility(t *testing.T) {
+	f, e := newFake(t)
+	h := exttest.StartWith(t, manifest, exttest.Serve(t, program(e.client.http)), func(p *wire.InitializeParams) {
+		p.Config, _ = json.Marshal(e.cfg)
+		p.Extension.DataDir = e.dir
+	})
+	retainComplete(t, e, fixtureGlobalRetain("main-shared", "main shared memory", "shared_with_workers"))
+	retainComplete(t, e, fixtureGlobalRetain("main-assistant", "main assistant memory", "assistant_only"))
+	retainComplete(t, e, fixtureGlobalRetain("main-owner", "main owner memory", "owner_only"))
+	teamShared := fixtureRetain("default", "team-shared", "atlas", "team shared memory", 1)
+	teamShared.SpaceID = "team-a"
+	retainComplete(t, e, teamShared)
+	teamAssistant := fixtureRetain("default", "team-assistant", "atlas", "team assistant memory", 1)
+	teamAssistant.SpaceID, teamAssistant.Visibility = "team-a", "assistant_only"
+	retainComplete(t, e, teamAssistant)
+
+	for _, tc := range []struct {
+		name          string
+		space         string
+		v2            bool
+		include       any
+		wantShared    string
+		wantAssistant string
+	}{
+		{name: "v2_main_omitted", space: "main", v2: true, wantShared: "main shared memory"},
+		{name: "v2_main_false", space: "main", v2: true, include: false, wantShared: "main shared memory"},
+		{name: "v1_main_true", space: "main", include: true, wantShared: "main shared memory"},
+		{name: "v2_non_main_true", space: "team-a", v2: true, include: true, wantShared: "team shared memory"},
+		{name: "v2_main_true", space: "main", v2: true, include: true, wantShared: "main shared memory", wantAssistant: "main assistant memory"},
+		{name: "v2_implicit_main_true", v2: true, include: true, wantShared: "main shared memory", wantAssistant: "main assistant memory"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			params := map[string]any{"contribution": "memory", "limit": 50, "query": "memory", "projects": []string{"atlas"}}
+			if tc.space != "" {
+				params["space"] = tc.space
+			}
+			if tc.v2 {
+				params["contract_version"], params["dataset_id"] = 2, "default"
+			}
+			if tc.include != nil {
+				params["include_assistant_only"] = tc.include
+			}
+			f.mu.Lock()
+			recallsBefore := len(f.recallBodies)
+			f.mu.Unlock()
+			var out entriesAnswer
+			if err := h.Call("memory.entries", params, &out); err != nil {
+				t.Fatal(err)
+			}
+			wantTexts := []string{tc.wantShared}
+			wantTags := []string{visibilityTag("shared_with_workers")}
+			if tc.wantAssistant != "" {
+				wantTexts = append(wantTexts, tc.wantAssistant)
+				wantTags = append(wantTags, visibilityTag("assistant_only"))
+			}
+			var gotTexts []string
+			for _, entry := range out.Entries {
+				gotTexts = append(gotTexts, entry.Text)
+			}
+			slices.Sort(gotTexts)
+			slices.Sort(wantTexts)
+			if !slices.Equal(gotTexts, wantTexts) {
+				t.Errorf("entries texts = %v, want %v", gotTexts, wantTexts)
+			}
+
+			f.mu.Lock()
+			recalls := f.recallBodies[recallsBefore:]
+			f.mu.Unlock()
+			if len(recalls) != 1 {
+				t.Fatalf("provider recalls = %d, want 1", len(recalls))
+			}
+			body := recalls[0]
+			var groups []struct {
+				Tags  []string `json:"tags"`
+				Match string   `json:"match"`
+			}
+			if err := json.Unmarshal(body["tag_groups"], &groups); err != nil {
+				t.Fatal(err)
+			}
+			if len(groups) != 3 || groups[2].Match != "any_strict" || !slices.Equal(groups[2].Tags, wantTags) {
+				t.Errorf("recall tag groups = %s, want visibility group %v with any_strict", body["tag_groups"], wantTags)
+			}
+		})
+	}
+}
+
 func TestHindsightArchiveRetainRPC(t *testing.T) {
 	f, e := newFake(t)
 	h := exttest.StartWith(t, manifest, exttest.Serve(t, program(e.client.http)), func(p *wire.InitializeParams) {

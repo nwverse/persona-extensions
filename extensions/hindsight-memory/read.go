@@ -452,8 +452,9 @@ const entriesInteractiveTimeout = 1500 * time.Millisecond
 // trusted host experiment; older hosts never send them.
 type entriesEnvelope struct {
 	wire.MemoryEntriesParams
-	ContractVersion int    `json:"contract_version,omitempty"`
-	DatasetID       string `json:"dataset_id,omitempty"`
+	ContractVersion      int    `json:"contract_version,omitempty"`
+	DatasetID            string `json:"dataset_id,omitempty"`
+	IncludeAssistantOnly bool   `json:"include_assistant_only,omitempty"`
 }
 
 // entriesAnswer carries the negotiation ack on every successful v2 page.
@@ -535,6 +536,9 @@ func (e *engine) answerEntries(ctx context.Context, env entriesEnvelope) (entrie
 		return out, nil
 	}
 	a := access{partition: partition{OwnerID: e.cfg.OwnerID, SpaceID: spaceID, DatasetID: e.cfg.DatasetID}, Visibility: []string{"shared_with_workers"}}
+	if v2 && mainSpaceGranted && env.IncludeAssistantOnly {
+		a.Visibility = []string{"shared_with_workers", "assistant_only"}
+	}
 	if mainSpaceGranted {
 		a.Scopes = append(a.Scopes, scope{Kind: "global", ID: "main"})
 	}
