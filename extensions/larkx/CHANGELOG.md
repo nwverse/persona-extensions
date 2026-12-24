@@ -1,5 +1,10 @@
 # larkx changelog
 
+## 0.9.1 - 2026-12-24
+
+- Allow allowlisted private-DM guest requests that quote a message in the main chat stream when the quote carries a real @mention of the signed-in account or the configured trigger prefix and both quoted messages are kept in the same DM and form one chain; answers return under the visitor's message in the main stream. Plain quotes without an explicit signal, fake mentions, cross-chat or unverifiable chains, groups and history catch-up still do not trigger, and native topic replies keep their existing path.
+- Suppress a guest answer when the owner has already replied manually in the same quote chain after the request; the check runs before handover and again immediately before delivery (including approved drafts). Persona's own sends and replies on a different Feishu root do not suppress the answer.
+
 ## 0.9.0 - 2026-12-23
 
 - Add optional `require_mention` boolean (default `false`) to `agent_trusted_rules` so a trusted-sender rule can require both a structured `@me` mention (real Feishu AT element for the signed-in account; `@all` and plain text never count) and an allowed trigger prefix (such as `@owner /agent task`) to invoke the full `/agent` assistant. Plain prefix-only messages without `@me` do not trigger (and skip on-demand `chat_info` lookups for `dm`/`group` rules), while plain `@me` messages without an allowed prefix continue falling back to `guest_dm_*` when enabled.

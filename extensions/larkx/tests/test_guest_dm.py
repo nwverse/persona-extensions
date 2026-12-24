@@ -136,6 +136,120 @@ class GuestDMTest(unittest.TestCase):
         self.c._on_live(owner_mention("g2", OWNER_LABEL))
         self.assertEqual(self.handed()["text"], AGENT_EMPTY % AGENT_PREFIX)
 
+    def seed_quote_chain(self, root="q_root", parent="q_parent", chat=CHAT):
+        """A quoted main-stream message and its root in the same DM, as kept by on_message."""
+        self.c.on_message(message(root, chat, 1413, sender=ME, text="old root message"))
+        self.c.on_message(message(parent, chat, 1414, sender=ME, root=root, parent=root, text="old answer"))
+
+    def _fake_mention(self, mid):
+        m = self.quoted_guest(mid, "@" + OWNER_LABEL + " hi")
+        label = "@" + OWNER_LABEL
+        m["mentions"] = [{"id": "u_someone", "start": 0, "end": len(label), "label": label}]
+        return m
+
+    def quoted_guest(self, mid="g1", text="/agent follow up", **kwargs):
+        kwargs.setdefault("position", 1420)
+        kwargs.setdefault("root", "q_root")
+        kwargs.setdefault("parent", "q_parent")
+        kwargs.setdefault("in_topic", False)
+        return guest_message(mid, text, **kwargs)
+
+    def test_guest_dm_main_stream_quote_mention(self):
+        self.seed_quote_chain()
+        m = owner_mention("g1", OWNER_LABEL + " what does it say?")
+        m.update(position=1420, root="q_root", parent="q_parent", in_topic=False)
+        self.c._on_live(m)
+        got = self.handed()
+        self.assertEqual(got["guest"]["trigger"], "mention")
+        self.assertEqual(got["guest"]["request_id"], "g1")
+        self.answer(reply_to="g1")
+        sent = self.backend.sent_calls[-1]
+        self.assertEqual(sent["chat"], CHAT)
+        self.assertEqual(sent["root"], "g1")
+        self.assertFalse(sent["reply_in_thread"])
+
+    def test_guest_dm_main_stream_quote_agent_prefix(self):
+        self.seed_quote_chain()
+        self.c._on_live(self.quoted_guest("g1", "/agent follow up"))
+        got = self.handed()
+        self.assertEqual(got["text"], "follow up")
+        self.assertEqual(got["guest"]["trigger"], "agent")
+        self.answer(reply_to="g1")
+        sent = self.backend.sent_calls[-1]
+        self.assertEqual(sent["root"], "g1")
+        self.assertFalse(sent["reply_in_thread"])
+
+    def test_guest_dm_quote_requires_verified_scope(self):
+        self.seed_quote_chain()
+        self.c.on_message(message("q_other", OTHER_CHAT, 9, sender=ME, text="other chat"))
+        cases = [
+            ("plain_quote", self.quoted_guest("g_plain", "just quoting")),
+            ("fake_mention", self._fake_mention("g_fake")),
+            ("cross_chat", self.quoted_guest("g_cross", root="q_other", parent="q_other")),
+            ("missing_chain", self.quoted_guest("g_missing", root="q_gone", parent="q_gone")),
+            ("other_sender", self.quoted_guest("g_other", sender=OTHER)),
+            ("group_quote", self.quoted_guest("g_group", kind="group")),
+            ("stale_quote", self.quoted_guest("g_old", at=time.time() - 3600)),
+            ("topic_flag", self.quoted_guest("g_topic", in_topic=True)),
+            ("self_root", self.quoted_guest("g_self", root="g_self", parent="g_self")),
+        ]
+        for name, m in cases:
+            with self.subTest(name=name):
+                self.c._on_live(m)
+        self.nothing_handed()
+        for _, m in cases:
+            self.assertIsNone(self.store.guest_request(m["id"]))
+
+    def test_guest_dm_quote_not_handed_over_when_newer_human_reply_already_stored(self):
+        # Out-of-order delivery: the owner's reply in the same chain is already in the store when the request arrives.
+        self.seed_quote_chain()
+        self.c.on_message(message("h1", CHAT, 1421, sender=ME, text="I already answered",
+                                  root="q_root", parent="q_parent"))
+        self.c._on_live(self.quoted_guest("g1", position=1420))
+        self.nothing_handed()
+        self.assertIsNone(self.store.guest_request("g1"))
+
+    def test_guest_reply_yields_to_newer_human_reply_in_same_chain(self):
+        self.seed_quote_chain()
+        self.c._on_live(self.quoted_guest("g1"))
+        self.handed()
+        # The owner answers manually in the same quote chain while the guest turn is running.
+        self.c.on_message(message("h1", CHAT, 1421, sender=ME, text="I already answered this",
+                                  root="q_root", parent="g1"))
+        out = self.answer(reply_to="g1")
+        self.assertEqual(out, {"suppressed": True})
+        self.assertEqual(self.backend.sent_calls, [])
+
+    def test_guest_reply_still_sends_for_other_chain_old_reply_and_own_echo(self):
+        self.seed_quote_chain()
+        # A manual reply on a different Feishu root does not suppress this request.
+        self.c._on_live(self.quoted_guest("g1"))
+        self.handed()
+        self.c.on_message(message("h_other", CHAT, 1421, sender=ME, text="other thread",
+                                 root="other_root", parent="other_root"))
+        self.assertEqual(self.answer(reply_to="g1"), {"message_id": "m_new"})
+        self.assertEqual(len(self.backend.sent_calls), 1)
+
+        # A manual reply older than the request (previous round on the old root) is not a newer answer.
+        self.hub.received.clear()
+        self.hub.got.clear()
+        self.c._on_live(self.quoted_guest("g2", position=1430))
+        self.handed()
+        self.c.on_message(message("h_old", CHAT, 1412, sender=ME, text="previous round",
+                                  root="q_root", parent="q_parent"))
+        self.assertEqual(self.answer(ref="r2", reply_to="g2"), {"message_id": "m_new"})
+        self.assertEqual(len(self.backend.sent_calls), 2)
+
+        # Persona's own send echo in the same chain is not a manual reply.
+        self.hub.received.clear()
+        self.hub.got.clear()
+        self.c._on_live(self.quoted_guest("g3", position=1440))
+        self.handed()
+        self.c.on_message(message("echo1", CHAT, 1441, sender=ME,
+                                 text="answer\n\n" + AGENT_SUFFIX, root="g3", parent="g3"))
+        self.assertEqual(self.answer(ref="r3", reply_to="g3"), {"message_id": "m_new"})
+        self.assertEqual(len(self.backend.sent_calls), 3)
+
     def test_group_history_old_topic_quote_and_plain_messages_do_not_report(self):
         topic = {"position": -3, "root": "topic_root", "parent": "topic_root", "in_topic": True}
         cases = [
@@ -145,6 +259,8 @@ class GuestDMTest(unittest.TestCase):
             guest_message("g_old_topic", at=time.time() - 3600, **topic),
             guest_message("g_root", root="g_root"),
             guest_message("g_parent", parent="g_parent"),
+            # A positive-position main-stream quote without an explicit trigger still does not report; the
+            # verified-chain quote path only opens for a real @ or /agent (covered by the quote tests below).
             guest_message("g_quote", position=952, root="quoted_root", parent="quoted_root"),
             guest_message("g_topic", in_topic=True),
             guest_message("g_negative", position=-2),

@@ -428,6 +428,14 @@ class Store:
     def guest_request(self, msg_id):
         return self._one("SELECT * FROM guest_requests WHERE id = ?", msg_id)
 
+    def guest_chain_messages(self, chat, root, req_id):
+        """Messages in the same DM that reply directly to req_id or share its verified quote root, oldest first."""
+        rows = self._all(
+            "SELECT * FROM messages WHERE chat = ? AND ("
+            "parent = ? OR (? != '' AND root = ?)) ORDER BY position ASC, at ASC, seq ASC",
+            str(chat), str(req_id), str(root or ""), str(root or ""))
+        return [_message(r) for r in rows]
+
     def mark_guest_answered(self, msg_id):
         """Marks that an answer was sent; delivery idempotency itself stays in the sends table keyed by ref."""
         self._do("UPDATE guest_requests SET claimed = 1 WHERE id = ?", msg_id)
