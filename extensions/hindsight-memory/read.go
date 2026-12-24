@@ -71,7 +71,7 @@ func (b *bank) readMemory(ctx context.Context, id string) (providerMemory, error
 
 func (b *bank) factDocument(a access, m providerMemory) (documentRecord, bool) {
 	d, ok := b.state.Documents[m.DocumentID]
-	return d, ok && !d.Purged && a.permits(d.Scope, d.Visibility) && (m.kind() == "world" || m.kind() == "experience") && (m.State == "" || m.State == "valid") && d.matchesMetadata(m.Metadata) && hasTags(m.Tags, d.tags())
+	return d, ok && d.committed() && a.permits(d.Scope, d.Visibility) && (m.kind() == "world" || m.kind() == "experience") && (m.State == "" || m.State == "valid") && d.matchesMetadata(m.Metadata) && hasTags(m.Tags, d.tags())
 }
 
 func (b *bank) candidate(a access, m providerMemory, facts map[string]providerMemory) (candidate, bool) {
@@ -218,6 +218,23 @@ func (e *engine) recall(ctx context.Context, p recallRequest) (recallResult, err
 	if err != nil {
 		return result, err
 	}
+	if in := b.state.Intent; in != nil && in.Kind == "retain" && !b.state.Rebuild && !b.state.recallable(p.access) {
+		locked, err := e.openBank(ctx, p.partition, false)
+		if err != nil {
+			if err != errBusy {
+				return result, err
+			}
+		} else {
+			if !locked.state.recallable(p.access) {
+				err = locked.reconcileRetain(ctx, false)
+			}
+			b.state = locked.state
+			locked.close()
+			if err != nil {
+				return result, err
+			}
+		}
+	}
 	if !b.state.recallable(p.access) {
 		result.Degraded = "bank_pending"
 		return result, nil
@@ -296,6 +313,9 @@ func (e *engine) inspect(ctx context.Context, p inspectRequest) (inspectResult, 
 		return out, err
 	}
 	defer b.close()
+	if err := b.reconcileRetain(ctx, false); err != nil {
+		return out, err
+	}
 	if err := b.readable(); err != nil {
 		return out, err
 	}
@@ -306,7 +326,7 @@ func (e *engine) inspect(ctx context.Context, p inspectRequest) (inspectResult, 
 	switch p.Kind {
 	case "document":
 		d, ok := b.state.Documents[p.ID]
-		if !ok || d.Purged || !p.access.permits(d.Scope, d.Visibility) {
+		if !ok || !d.committed() || !p.access.permits(d.Scope, d.Visibility) {
 			return out, errDenied
 		}
 		doc, err := b.readDocument(ctx, d)

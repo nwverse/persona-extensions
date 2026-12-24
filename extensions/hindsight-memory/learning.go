@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"fmt"
 	"net/http"
@@ -128,13 +129,15 @@ func (e *engine) retain(ctx context.Context, p retainRequest) (receipt, error) {
 		return receipt{}, err
 	}
 	defer b.close()
-	if err := b.recoverArchiveRetain(ctx, p); err != nil {
-		return receipt{}, err
-	}
 	id := p.Source.documentID()
 	key := p.OperationID
 	p.OperationID = ""
 	fingerprint := digest(p)
+	if in := b.state.Intent; in != nil && (in.ID != key || in.Fingerprint == fingerprint) {
+		if err := b.reconcileRetain(ctx, in.ID == key); err != nil {
+			return receipt{}, err
+		}
+	}
 	d := documentRecord{Source: p.Source, Scope: p.Scope, Visibility: p.Visibility, Categories: p.Categories, Digest: fingerprint, ContentHash: fmt.Sprintf("%x", sha256.Sum256([]byte(p.Content)))}
 	old, exists := b.state.Documents[id]
 	if exists && (old.Purged || old.Source.Revision > p.Source.Revision || old.Scope != p.Scope || old.Visibility != p.Visibility || !slices.Equal(old.Categories, p.Categories) || (old.Source.Revision == p.Source.Revision && old.Digest != fingerprint)) {
@@ -145,11 +148,11 @@ func (e *engine) retain(ctx context.Context, p retainRequest) (receipt, error) {
 	}
 	if b.state.Intent == nil {
 		d.Operations = old.Operations
-		if err := b.begin(&intent{Kind: "retain", ID: key, Fingerprint: fingerprint, Scope: p.Scope, Visibility: p.Visibility, DocumentID: id, Document: &d, ProviderID: operationUUID(b.id + "/" + fingerprint)}); err != nil {
+		if err := b.begin(&intent{Kind: "retain", ID: key, Fingerprint: fingerprint, Scope: p.Scope, Visibility: p.Visibility, DocumentID: id, Document: &d, ProviderID: operationUUID(rand.Text())}); err != nil {
 			return receipt{}, err
 		}
 	}
-	if exists && old.Source.Revision == d.Source.Revision {
+	if exists && old.committed() && old.Source.Revision == d.Source.Revision {
 		// Replay with a different host operation ID still consumes no new work.
 		return b.finish(receipt{DocumentID: id, Revision: d.Source.Revision, Verified: []string{"revision_already_applied"}})
 	}
@@ -172,8 +175,8 @@ func (e *engine) retain(ctx context.Context, p retainRequest) (receipt, error) {
 		OperationID  string   `json:"operation_id"`
 		OperationIDs []string `json:"operation_ids"`
 	}
-	// Hindsight 1.3.3 accepts a client-supplied UUID. Retrying a lost
-	// acknowledgement with the same UUID cannot enqueue an older write.
+	// Persist one UUID per attempt so a lost acknowledgement can be retried
+	// idempotently and a confirmed failure can be submitted as new work.
 	err = b.client.request(ctx, http.MethodPost, b.path+"/memories", map[string]any{"items": []any{item}, "async": true, "operation_id": in.ProviderID}, &submitted)
 	if err != nil || !submitted.Success || submitted.BankID != b.id || submitted.OperationID != in.ProviderID || len(submitted.OperationIDs) > 1 {
 		return b.pending("retain_submission"), nil
@@ -185,27 +188,59 @@ func (e *engine) retain(ctx context.Context, p retainRequest) (receipt, error) {
 	return b.finishRetain(ctx, op)
 }
 
-// The archive consumer can skip a superseded source revision while its
-// provider write completes. A later delivery can verify that previous write
-// from its persisted intent without requesting the superseded content again.
-func (b *bank) recoverArchiveRetain(ctx context.Context, next retainRequest) error {
+// Reconcile under the bank lock. An unresolved retain keeps fencing callers.
+// A retry of the original payload can reuse a UUID whose submission was lost.
+func (b *bank) reconcileRetain(ctx context.Context, retry bool) error {
 	in := b.state.Intent
-	main := scope{Kind: "global", ID: "main"}
-	if in == nil || in.Kind != "retain" || in.ID == next.OperationID || in.Document == nil ||
-		in.Scope != main || next.Scope != main || in.Visibility != "assistant_only" || next.Visibility != "assistant_only" ||
-		next.Source.Revision < in.Document.Source.Revision || b.state.Rebuild || !b.state.Created {
+	if in == nil || in.Kind != "retain" || b.state.Rebuild {
+		return nil
+	}
+	if !b.state.Created {
+		// The ledger must record bank creation before a retain can be submitted.
+		if !retry {
+			return b.abandonRetain(providerOperation{})
+		}
 		return nil
 	}
 	op, err := b.client.operationStatus(ctx, b.path, in.ProviderID)
-	if err != nil || op.Status != "completed" {
-		return errBusy
-	}
-	r, err := b.finishRetain(ctx, op)
-	if err != nil {
+	switch {
+	case missing(err) || err == nil && op.Status == "not_found":
+		if !retry {
+			return b.abandonRetain(providerOperation{})
+		}
+	case err == nil && op.Status == "failed":
+		return b.abandonRetain(op)
+	case err == nil && op.Status == "completed":
+		_, err := b.finishRetain(ctx, op)
 		return err
 	}
-	if r.Status != "complete" {
-		return errBusy
+	// Cancellation is cooperative in Hindsight. The worker may still be writing.
+	return nil
+}
+
+func (b *bank) abandonRetain(op providerOperation) error {
+	in := b.state.Intent
+	if in.Document == nil || in.DocumentID != in.Document.Source.documentID() {
+		return stateError()
+	}
+	// A failed job can leave partial data. Keep its lineage for purge and
+	// keep authorizing recall with the last verified document, if any.
+	d, ok := b.state.Documents[in.DocumentID]
+	if !ok {
+		d = *in.Document
+		d.Uncommitted = true
+	}
+	if op.ID != "" {
+		d.Operations = appendOperations(d.Operations, op)
+	}
+	b.state.Documents[in.DocumentID] = d
+	b.state.Intent = nil
+	b.state.Generation++
+	if err := b.save(); err != nil {
+		return err
+	}
+	if b.changed != nil {
+		b.changed("retain_abandoned")
 	}
 	return nil
 }
@@ -297,7 +332,7 @@ func (e *engine) reflect(ctx context.Context, p reflectRequest) (receipt, error)
 	}
 	hasSource := false
 	for _, doc := range b.state.Documents {
-		if !doc.Purged && doc.Scope == p.Scope && doc.Visibility == p.Visibility {
+		if doc.committed() && doc.Scope == p.Scope && doc.Visibility == p.Visibility {
 			hasSource = true
 			break
 		}

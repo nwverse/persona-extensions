@@ -55,7 +55,7 @@ type fakeBank struct {
 	docs       map[string]providerDocument
 	units      map[string]providerMemory
 	models     map[string]providerModel
-	operations map[string]bool
+	operations map[string]string
 	histories  map[string]bool
 }
 
@@ -67,6 +67,9 @@ type fakeHindsight struct {
 	recallOrder                               []string
 	beforeRecall                              func()
 	pauseRetain, slowRecall, keepModelHistory bool
+	failedRetain, missingOperation404         bool
+	createHTTPError, retainHTTPError          int
+	operationHTTPError                        int
 	submissions                               int
 }
 
@@ -101,8 +104,12 @@ func (f *fakeHindsight) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	suffix = "/" + suffix
 	b := f.banks[bankID]
 	if r.Method == http.MethodPut && suffix == "/" {
+		if f.createHTTPError != 0 {
+			w.WriteHeader(f.createHTTPError)
+			return
+		}
 		if b == nil {
-			b = &fakeBank{docs: map[string]providerDocument{}, units: map[string]providerMemory{}, models: map[string]providerModel{}, operations: map[string]bool{}, histories: map[string]bool{}}
+			b = &fakeBank{docs: map[string]providerDocument{}, units: map[string]providerMemory{}, models: map[string]providerModel{}, operations: map[string]string{}, histories: map[string]bool{}}
 			f.banks[bankID] = b
 		}
 		answer(map[string]string{"bank_id": bankID})
@@ -114,6 +121,10 @@ func (f *fakeHindsight) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case suffix == "/memories" && r.Method == http.MethodPost:
+		if f.retainHTTPError != 0 {
+			w.WriteHeader(f.retainHTTPError)
+			return
+		}
 		var p struct {
 			OperationID string `json:"operation_id"`
 			Async       bool   `json:"async"`
@@ -128,7 +139,7 @@ func (f *fakeHindsight) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "bad request", 400)
 			return
 		}
-		if !b.operations[p.OperationID] {
+		if _, exists := b.operations[p.OperationID]; !exists {
 			f.submissions++
 			item := p.Items[0]
 			for id, unit := range b.units {
@@ -139,7 +150,11 @@ func (f *fakeHindsight) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			b.docs[item.DocumentID] = providerDocument{ID: item.DocumentID, BankID: bankID, OriginalText: item.Content, ContentHash: fmt.Sprintf("%x", sha256.Sum256([]byte(item.Content))), Tags: item.Tags, Metadata: item.Metadata, UnitCount: 1}
 			id := "fact-" + digest([]string{bankID, item.DocumentID, item.Content})[:20]
 			b.units[id] = providerMemory{ID: id, Text: item.Content, Type: "world", DocumentID: item.DocumentID, Tags: item.Tags, Metadata: item.Metadata, State: "valid"}
-			b.operations[p.OperationID] = true
+			b.operations[p.OperationID] = "completed"
+			if f.failedRetain {
+				// A terminal failure can leave a partially applied document.
+				b.operations[p.OperationID] = "failed"
+			}
 		}
 		answer(map[string]any{"success": true, "bank_id": bankID, "operation_id": p.OperationID, "async": true})
 	case suffix == "/memories/recall":
@@ -222,7 +237,7 @@ func (f *fakeHindsight) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		m.BankID, m.Content, m.Refreshed = bankID, "Synthetic model", "refreshed"
 		b.models[m.ID], b.histories[m.ID] = m, true
 		id := operationUUID(m.ID)
-		b.operations[id] = true
+		b.operations[id] = "completed"
 		answer(map[string]string{"operation_id": id, "mental_model_id": m.ID})
 	case suffix == "/mental-models":
 		models := []providerModel{}
@@ -255,7 +270,7 @@ func (f *fakeHindsight) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if action == "refresh" {
 			op := operationUUID(id + "refresh")
-			b.operations[op] = true
+			b.operations[op] = "completed"
 			answer(map[string]string{"operation_id": op, "status": "pending"})
 			return
 		}
@@ -269,12 +284,19 @@ func (f *fakeHindsight) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			answer(map[string]bool{"success": true})
 			return
 		}
-		status := "not_found"
-		if b.operations[id] {
-			status = "completed"
-			if f.pauseRetain {
-				status = "pending"
+		if f.operationHTTPError != 0 {
+			w.WriteHeader(f.operationHTTPError)
+			return
+		}
+		status, exists := b.operations[id]
+		if !exists {
+			if f.missingOperation404 {
+				http.NotFound(w, r)
+				return
 			}
+			status = "not_found"
+		} else if f.pauseRetain {
+			status = "pending"
 		}
 		answer(providerOperation{ID: id, Status: status})
 	default:
@@ -959,6 +981,229 @@ func TestHindsightArchiveRetainRecoversPreviousReceipt(t *testing.T) {
 	defer f.mu.Unlock()
 	if f.submissions != 2 {
 		t.Fatalf("expected exactly one submission per revision, got %d", f.submissions)
+	}
+}
+
+func retainPendingFixture(t *testing.T, f *fakeHindsight, e *engine, p retainRequest, status string) receipt {
+	t.Helper()
+	f.mu.Lock()
+	f.pauseRetain = status == "pending"
+	f.failedRetain = status == "failed"
+	if status == "not_found" {
+		f.retainHTTPError = http.StatusServiceUnavailable
+	}
+	f.mu.Unlock()
+	ctx := t.Context()
+	if status == "pending" {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 100*time.Millisecond)
+		defer cancel()
+	}
+	r, err := e.retain(ctx, p)
+	if err != nil || r.Status != "pending" || r.ProviderOperation == "" {
+		t.Fatalf("expected a pending retain, got %+v, %v", r, err)
+	}
+	f.mu.Lock()
+	f.retainHTTPError = 0
+	f.failedRetain = false
+	f.mu.Unlock()
+	return r
+}
+
+func TestHindsightRetainRecoversLostSubmission(t *testing.T) {
+	for _, lookup := range []string{"not_found", "http_404"} {
+		t.Run(lookup, func(t *testing.T) {
+			f, e := newFake(t)
+			seed := fixtureGlobalRetain("project:x", "COMMITTED-FIXTURE", "assistant_only")
+			retainComplete(t, e, seed)
+			previous := seed
+			previous.Source.Revision++
+			previous.OperationID, previous.Content = "abandoned-write", "ABANDONED-FIXTURE"
+			pending := retainPendingFixture(t, f, e, previous, "not_found")
+			f.mu.Lock()
+			f.missingOperation404 = lookup == "http_404"
+			f.mu.Unlock()
+
+			next := previous
+			next.Source.Revision++
+			next.OperationID, next.Content = "newer-write", "CURRENT-FIXTURE"
+			r := retainComplete(t, e, next)
+			if r.ProviderOperation == pending.ProviderOperation {
+				t.Fatalf("new delivery reused the abandoned provider operation: %+v", r)
+			}
+			if _, err := e.retain(t.Context(), previous); err != errConflict {
+				t.Fatalf("superseded retain: %v", err)
+			}
+			a := access{partition: next.partition, Scopes: []scope{next.Scope}, Visibility: []string{next.Visibility}}
+			got := recallFixture(t, e, a)
+			if len(got.Candidates) != 1 || got.Candidates[0].Text != next.Content {
+				t.Fatalf("recall after replacement: %+v", got)
+			}
+		})
+	}
+}
+
+func TestHindsightRetainRetriesFailedOperation(t *testing.T) {
+	f, e := newFake(t)
+	p := fixtureGlobalRetain("chat", "RETRY-FIXTURE", "assistant_only")
+	first := retainPendingFixture(t, f, e, p, "failed")
+	restarted := &engine{cfg: e.cfg, client: e.client, dir: e.dir}
+	second := retainPendingFixture(t, f, restarted, p, "failed")
+	r := retainComplete(t, restarted, p)
+	if first.ProviderOperation == second.ProviderOperation || r.ProviderOperation == first.ProviderOperation || r.ProviderOperation == second.ProviderOperation || r.OperationID != p.OperationID {
+		t.Fatalf("expected a fresh provider ID for each attempt: %+v, %+v, %+v", first, second, r)
+	}
+	if replay := retainComplete(t, restarted, p); replay.ProviderOperation != r.ProviderOperation {
+		t.Fatalf("completed receipt changed on replay: %+v", replay)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.submissions != 3 {
+		t.Fatalf("got %d provider submissions, want 3", f.submissions)
+	}
+}
+
+func TestHindsightRecallReconcilesAbandonedRetain(t *testing.T) {
+	for _, status := range []string{"not_found", "failed", "completed"} {
+		t.Run(status, func(t *testing.T) {
+			f, e := newFake(t)
+			seed := fixtureGlobalRetain("seed", "COMMITTED-FIXTURE", "assistant_only")
+			retainComplete(t, e, seed)
+			p := fixtureGlobalRetain("project:x", "ABANDONED-FIXTURE", "assistant_only")
+			pendingStatus := status
+			if status == "completed" {
+				pendingStatus = "pending"
+			}
+			pending := retainPendingFixture(t, f, e, p, pendingStatus)
+			f.mu.Lock()
+			f.pauseRetain = false
+			f.mu.Unlock()
+
+			a := access{partition: seed.partition, Scopes: []scope{seed.Scope}, Visibility: []string{"shared_with_workers", "assistant_only"}}
+			got := recallFixture(t, e, a)
+			want := []string{seed.Content}
+			if status == "completed" {
+				want = append(want, p.Content)
+			}
+			var texts []string
+			for _, c := range got.Candidates {
+				texts = append(texts, c.Text)
+			}
+			slices.Sort(texts)
+			slices.Sort(want)
+			if !slices.Equal(texts, want) {
+				t.Fatalf("recall after %s retain: got %v, want %v", status, texts, want)
+			}
+			if status == "completed" {
+				r, err := e.operationReceipt(t.Context(), receiptRequest{access: a, OperationID: p.OperationID})
+				if mustComplete(t, r, err).ProviderOperation != pending.ProviderOperation {
+					t.Fatalf("recall recovered a different operation: %+v", r)
+				}
+			}
+		})
+	}
+}
+
+func TestHindsightPurgeReconcilesAbandonedRetain(t *testing.T) {
+	for _, status := range []string{"not_found", "failed", "completed"} {
+		t.Run(status, func(t *testing.T) {
+			f, e := newFake(t)
+			retainComplete(t, e, fixtureGlobalRetain("seed", "UNRELATED-FIXTURE", "assistant_only"))
+			p := fixtureGlobalRetain("chat", "FORGET-FIXTURE", "assistant_only")
+			pendingStatus := status
+			if status == "completed" {
+				pendingStatus = "pending"
+			}
+			pending := retainPendingFixture(t, f, e, p, pendingStatus)
+			purge := purgeRequest{partition: p.partition, PurgeID: "forget", Source: p.Source, Scope: p.Scope, Visibility: p.Visibility}
+			purge.Source.Revision++
+			if status == "completed" {
+				if r, err := e.purge(t.Context(), purge); err != errBusy {
+					t.Fatalf("purge passed a still-pending retain: %+v, %v", r, err)
+				}
+				f.mu.Lock()
+				f.pauseRetain = false
+				f.mu.Unlock()
+			}
+
+			r, err := e.purge(t.Context(), purge)
+			if !slices.Contains(mustComplete(t, r, err).Verified, "operations_absent") {
+				t.Fatalf("purge skipped operation readback: %+v", r)
+			}
+			if _, err := e.retain(t.Context(), p); err != errConflict {
+				t.Fatalf("purged source could be retained again: %v", err)
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			bank := f.banks[pending.BankID]
+			if _, exists := bank.docs[pending.DocumentID]; exists {
+				t.Fatal("purge left the document")
+			}
+			if _, exists := bank.operations[pending.ProviderOperation]; exists {
+				t.Fatal("purge left the provider operation")
+			}
+		})
+	}
+}
+
+func TestHindsightRecallKeepsUnresolvedRetainFenced(t *testing.T) {
+	f, e := newFake(t)
+	p := fixtureGlobalRetain("chat", "PENDING-FIXTURE", "assistant_only")
+	retainPendingFixture(t, f, e, p, "pending")
+	a := access{partition: p.partition, Scopes: []scope{p.Scope}, Visibility: []string{p.Visibility}}
+	assertFenced := func() {
+		t.Helper()
+		r, err := e.recall(t.Context(), recallRequest{access: a, Query: "fixture", Limit: 10})
+		if err != nil || r.Degraded != "bank_pending" || len(r.Candidates) != 0 {
+			t.Fatalf("unresolved retain was visible: %+v, %v", r, err)
+		}
+	}
+	assertFenced()
+	f.mu.Lock()
+	f.pauseRetain = false
+	f.operationHTTPError = http.StatusServiceUnavailable
+	f.mu.Unlock()
+	assertFenced()
+	f.mu.Lock()
+	f.operationHTTPError = 0
+	f.mu.Unlock()
+	locked, err := e.openBank(t.Context(), p.partition, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertFenced()
+	locked.close()
+	if got := recallFixture(t, e, a); len(got.Candidates) != 1 {
+		t.Fatalf("recall after releasing the writer lock: %+v", got)
+	}
+}
+
+func TestHindsightPurgeAfterFailedBankCreation(t *testing.T) {
+	f, e := newFake(t)
+	p := fixtureGlobalRetain("chat", "FORGET-FIXTURE", "assistant_only")
+	f.mu.Lock()
+	f.createHTTPError = http.StatusServiceUnavailable
+	f.mu.Unlock()
+	pending, err := e.retain(t.Context(), p)
+	if err != nil || pending.Status != "pending" || !slices.Contains(pending.Pending, "bank_create") {
+		t.Fatalf("expected a pending bank creation, got %+v, %v", pending, err)
+	}
+	f.mu.Lock()
+	f.createHTTPError = 0
+	f.mu.Unlock()
+
+	purge := purgeRequest{partition: p.partition, PurgeID: "forget", Source: p.Source, Scope: p.Scope, Visibility: p.Visibility}
+	r, err := e.purge(t.Context(), purge)
+	if !slices.Contains(mustComplete(t, r, err).Verified, "bank_absent") {
+		t.Fatalf("purge skipped bank readback: %+v", r)
+	}
+	if _, err := e.retain(t.Context(), p); err != errConflict {
+		t.Fatalf("purged source could be retained again: %v", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.banks) != 0 || f.submissions != 0 {
+		t.Fatal("purge created a bank or submitted a retain")
 	}
 }
 

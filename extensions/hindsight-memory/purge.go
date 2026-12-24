@@ -189,6 +189,9 @@ func (e *engine) purge(ctx context.Context, p purgeRequest) (receipt, error) {
 		return receipt{}, err
 	}
 	defer b.close()
+	if err := b.reconcileRetain(ctx, false); err != nil {
+		return receipt{}, err
+	}
 	id := p.Source.documentID()
 	key := p.PurgeID
 	p.PurgeID = ""
@@ -211,6 +214,22 @@ func (e *engine) purge(ctx context.Context, p purgeRequest) (receipt, error) {
 			return receipt{}, err
 		}
 		return b.pending("unknown_source_lineage"), nil
+	}
+	if !b.state.Created {
+		ids, err := b.client.bankIDs(ctx)
+		if err != nil {
+			return b.pending("bank_readback"), nil
+		}
+		if !slices.Contains(ids, b.id) {
+			return b.finishPurge(p.Source, doc, []string{"bank_absent"})
+		}
+		if !b.state.Creating {
+			b.state.Rebuild = true
+			if err := b.save(); err != nil {
+				return receipt{}, err
+			}
+			return b.pending("unknown_source_lineage"), nil
+		}
 	}
 	if err := b.drain(ctx); err != nil {
 		return b.pending("drain_operations"), nil
@@ -287,8 +306,13 @@ func (e *engine) purge(ctx context.Context, p purgeRequest) (receipt, error) {
 	for _, model := range plan.Models {
 		delete(b.state.Models, model)
 	}
+	return b.finishPurge(p.Source, doc, []string{"document_404", "facts_404", "observations_404", "mental_models_and_history_404", "strict_recall_empty", "operations_absent"})
+}
+
+func (b *bank) finishPurge(source sourceRef, doc documentRecord, verified []string) (receipt, error) {
 	// Keep only a tombstone, not source text, content hash or old receipts' payloads.
-	b.state.Documents[id] = documentRecord{Source: p.Source, Scope: doc.Scope, Visibility: doc.Visibility, Purged: true}
+	id := source.documentID()
+	b.state.Documents[id] = documentRecord{Source: source, Scope: doc.Scope, Visibility: doc.Visibility, Purged: true}
 	b.state.Generation++
-	return b.finish(receipt{DocumentID: id, Revision: p.Source.Revision, Verified: []string{"document_404", "facts_404", "observations_404", "mental_models_and_history_404", "strict_recall_empty", "operations_absent"}})
+	return b.finish(receipt{DocumentID: id, Revision: source.Revision, Verified: verified})
 }

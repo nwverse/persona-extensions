@@ -29,7 +29,7 @@ Every candidate request includes `owner_id`, `space_id` (`main` for the main spa
 
 | RPC | Behavior |
 | --- | --- |
-| `memory.retain` | Upsert a source segment with a positive monotonic `source_revision`. The document ID is derived from `source_id` and optional `segment`, independent of revision. The adapter records the operation before submitting an asynchronous replacement with a deterministic provider UUID, polls it, and verifies the document hash and metadata before committing a receipt. A replay does not enqueue additional work. A conflicting or older revision is rejected. |
+| `memory.retain` | Upsert a source segment with a positive monotonic `source_revision`. The document ID is derived from `source_id` and optional `segment`, independent of revision. The adapter persists a provider UUID for each attempt before submitting an asynchronous replacement, polls it, and verifies the document hash and metadata before committing a receipt. Retrying an unresolved submission reuses its UUID. A confirmed failure lets a retry submit a new attempt. A conflicting or older revision is rejected. |
 | `memory.recall` | Apply strict compound scope and visibility filters and verify returned document metadata and observation parents against the local authorization/lineage ledger. When all of an observation's source facts are also authorized results, return their full text once at the first linked rank. Return provenance and a version for each candidate. An unavailable provider yields an empty degraded response. |
 | `memory.reflect` | Create or fully refresh a scoped mental model with explicit strict tags, no scheduled refresh, and no retrieval from other mental models. The model definition is fixed for its identity, and revisions use compare-and-set. Changes to source data invalidate the previously recorded model generation. |
 | `memory.inspect` | Read a specific authorized document, source fact, observation, or mental model, with source references and revisions; supported document/model history is opt-in. |
@@ -41,7 +41,7 @@ A retention request carries text and the source's explicit classification (`cate
 
 Recall can use committed records while a retain is pending outside the query's scope or visibility. The adapter checks the ledger again after the provider responds. A pending purge, an overlapping write, or an intervening ledger generation fences the reply.
 
-If the archive moves past a source revision while Hindsight is processing its write, the next archive delivery can settle the previous receipt using the provider operation and document readback. The adapter requires both checks to pass before submitting the next write.
+As of version `0.1.11`, a subsequent retain, an overlapping recall, or a purge can reconcile a pending retain. Completion requires the provider operation and document readback. A missing or failed operation releases the pending fence. Failed attempts remain tracked for deletion, and recall uses verified documents only. Operations still running or with an uncertain outcome keep the fence in place.
 
 ## Deletion and recovery boundary
 

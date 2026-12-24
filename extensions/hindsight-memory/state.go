@@ -93,8 +93,11 @@ type documentRecord struct {
 	Digest      string    `json:"digest"`
 	ContentHash string    `json:"content_hash"`
 	Operations  []string  `json:"operations,omitempty"`
+	Uncommitted bool      `json:"uncommitted,omitempty"`
 	Purged      bool      `json:"purged,omitempty"`
 }
+
+func (d documentRecord) committed() bool { return !d.Uncommitted && !d.Purged }
 
 func (d documentRecord) tags() []string {
 	return []string{managedTag, d.Scope.tag(), visibilityTag(d.Visibility), documentTag(d.Source.documentID())}
