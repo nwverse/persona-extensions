@@ -76,7 +76,7 @@ func TestConversationFilterStaysWithinHubLimit(t *testing.T) {
 		cat.Conversations = append(cat.Conversations, ConversationGroup{ID: id, Title: id, Count: 1})
 	}
 	// The conversation being shown stays in the drop-down even when it is an old one.
-	view := (&App{}).renderListView(enTexts, now, cat, Prefs{}, pageState{Scope: "conv-149", Tab: TabAll})
+	view := (&App{}).renderListView(enTexts, now, cat, Prefs{}, pageState{Scope: "conv-149", Tab: TabAll}, Focus{ID: "conv-new"})
 	assertValidExtensionView(t, view)
 	if last := view.Filter.Choices[len(view.Filter.Choices)-1]; last.Value != "conv-149" {
 		t.Fatalf("the selected conversation is missing from the filter, last is %q", last.Value)

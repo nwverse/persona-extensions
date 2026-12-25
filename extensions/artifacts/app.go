@@ -18,8 +18,9 @@ const (
 
 	scopeAll              = "all"
 	searchFilterThreshold = 8
-	// The hub takes at most 100 choices in a drop-down: all conversations, these, and the one being shown.
-	filterConversationsMost = 98
+	// The hub takes at most 100 choices in a drop-down: all conversations, the one beside the panel, these,
+	// and the one being shown.
+	filterConversationsMost = 97
 	recentWindow            = 7 * 24 * time.Hour
 )
 
@@ -191,7 +192,19 @@ func (a *App) renderView(ctx context.Context, r *ext.UIRequest, st pageState, is
 	if a.Collector == nil {
 		return a.emptyErrorView(t, st)
 	}
-	cat, err := a.Collector.Collect(ctx, forceRefresh)
+	// Beside a conversation the panel opens on it. Another scope, or the page, reads every recent conversation.
+	focus := Focus{}
+	if c := r.Conversation; c != nil && isPanel {
+		focus = Focus{MachineID: c.MachineID.String(), ID: c.ID.String()}
+	}
+	if st.Scope == "" {
+		st.Scope = focus.Scope()
+	}
+	read := focus
+	if st.Scope != focus.Scope() {
+		read = Focus{}
+	}
+	cat, err := a.Collector.CollectFor(ctx, read, forceRefresh)
 	if err != nil || cat == nil {
 		return a.emptyErrorView(t, st)
 	}
@@ -211,7 +224,7 @@ func (a *App) renderView(ctx context.Context, r *ext.UIRequest, st pageState, is
 			st.Scope = scopeAll
 		}
 	}
-	if st.Scope != scopeAll {
+	if st.Scope != scopeAll && st.Scope != focus.Scope() {
 		found := false
 		for _, g := range cat.Conversations {
 			if g.ID == st.Scope {
@@ -239,7 +252,7 @@ func (a *App) renderView(ctx context.Context, r *ext.UIRequest, st pageState, is
 		st.SelectedID = ""
 	}
 
-	return a.renderListView(t, now, cat, prefs, st)
+	return a.renderListView(t, now, cat, prefs, st, focus)
 }
 
 func (a *App) emptyErrorView(t *texts, st pageState) *wire.View {
@@ -261,12 +274,12 @@ func (a *App) emptyErrorView(t *texts, st pageState) *wire.View {
 	}
 }
 
-func (a *App) renderListView(t *texts, now time.Time, cat *Catalog, prefs Prefs, st pageState) *wire.View {
+func (a *App) renderListView(t *texts, now time.Time, cat *Catalog, prefs Prefs, st pageState, focus Focus) *wire.View {
 	// Filter to selected scope and exclude hidden items.
 	var scoped []Artifact
 	hiddenCount := 0
 	for _, art := range cat.Artifacts {
-		if st.Scope != scopeAll && art.ConversationID != st.Scope {
+		if st.Scope != scopeAll && art.ConversationID != st.Scope && (st.Scope != focus.Scope() || !focus.Holds(art)) {
 			continue
 		}
 		if prefs.IsHiddenAt(art.ID, art.UpdatedAt) {
@@ -283,13 +296,19 @@ func (a *App) renderListView(t *texts, now time.Time, cat *Catalog, prefs Prefs,
 	}
 
 	// Session switcher dropdown when at least one conversation group exists.
-	if len(cat.Conversations) > 0 {
-		choices := make([]wire.Choice, 0, len(cat.Conversations)+1)
+	if len(cat.Conversations) > 0 || focus.ID != "" {
+		choices := make([]wire.Choice, 0, len(cat.Conversations)+2)
+		if focus.ID != "" {
+			choices = append(choices, wire.Choice{Value: focus.Scope(), Title: t.thisConversation})
+		}
 		choices = append(choices, wire.Choice{
 			Value: scopeAll,
 			Title: t.allConversations,
 		})
 		for i, g := range cat.Conversations {
+			if g.ID == focus.Scope() {
+				continue
+			}
 			// Keep the most recent ones, and always the one being shown.
 			if i >= filterConversationsMost && g.ID != st.Scope {
 				continue
@@ -348,6 +367,9 @@ func (a *App) renderListView(t *texts, now time.Time, cat *Catalog, prefs Prefs,
 
 	if len(visible) == 0 {
 		emptyTitle, emptyDetail := t.emptyTitle, t.emptyDetail
+		if focus.ID != "" && st.Scope == focus.Scope() {
+			emptyTitle, emptyDetail = t.emptyHereTitle, t.emptyHereDetail
+		}
 		icon := "doc"
 		if len(scoped) > 0 {
 			emptyTitle, emptyDetail = t.emptyFilterTitle, t.emptyFilterDetail

@@ -9,7 +9,7 @@ It installs optionally and leaves Persona unchanged when not installed. Original
 ## What it provides
 
 - **Artifacts page (`nav_page`)**: Cross-session library of deliverables available on desktop and mobile.
-- **Web side panel (`side_panel`)**: Right-hand panel on the web that defaults to the most recently active conversation with deliverables and lets you switch conversations with the top dropdown.
+- **Panel beside a conversation (`side_panel`, web)**: Opens from the header of a Persona conversation or an Agent session and shows what was made there. A Persona conversation includes the files of the Agents it dispatched. It follows you as you move between conversations, and the drop-down at the top switches to **All conversations**. The entry ships hidden: turn on **Extension panels** in Settings › Interface Layout, in the toolbar or in the ⋯ menu.
 - **Calm, deliverables-first layout**:
   - Source appears only as a quiet subtitle (`From: <task name>`) for dispatched Agents; deliverables produced directly by Persona omit the source line.
   - Lists with 8 or fewer items stay uncluttered without search or category tabs. Longer lists reveal search and type filters (`All`, `Docs`, `Tables`, `Images`, `Web`, `Other`) and automatically fold items older than 7 days by month.
@@ -24,6 +24,7 @@ It installs optionally and leaves Persona unchanged when not installed. Original
 
 ## Requirements
 
+- A Persona build that opens side panels from a conversation (`contributes.ui[].conversation`). Older hubs refuse this manifest.
 - Local previews need the extension program to read files on the hub's machine. The official market runs extensions with the sandbox off. A package installed from a local file starts sandboxed, and the sandbox hides the home directory. Artifacts then still lists everything, never marks a file as removed, and explains in the detail view why there is no preview. To turn previews on, switch the sandbox off for this extension on the hub's machine, or on the admin page under **Extensions › Artifacts › Network and isolation**:
 
   ```sh
@@ -50,6 +51,7 @@ Artifacts never scans your entire history on every refresh:
 
 - **In-memory cache**: Results are cached for 45 seconds (`0` Hub requests on cache hit). Subscribed events (`agent.finished`, `todo.changed`) immediately invalidate the cache and push `ui.invalidate` to open views.
 - **One-time first-run backfill**: On first use (before `backfilled_at` is recorded in `index`), Artifacts performs one bounded historical sweep across up to `16` recent Persona conversations (up to `100` messages each), `40` open + `40` closed tasks, and up to `20` active/archived Agent sessions (`3` turns each) — at most **41 lightweight requests** once.
+- **One conversation**: The panel beside a conversation reads only that conversation (its latest 100 messages, up to 100 open and 100 closed tasks) and up to 12 of the sessions it dispatched — at most **17 requests**, cached for 45 seconds. It is shown whole even when the index only has room for newer files.
 - **Routine incremental refresh**:
   - `1` request for computers (`GET /api/v1/machines`)
   - `1` request for recent tasks (`GET /api/v1/todos?limit=25&closed_limit=15`)
@@ -72,7 +74,5 @@ Both artifact discovery and local file preview share the exact same hidden-direc
 
 ## Current limitations (V1)
 
-- **No automatic follow of active chat**: Persona Core does not yet pass the currently open conversation ID to `side_panel`, so the side panel defaults to the most recently active conversation with deliverables and provides a top dropdown to switch conversations.
-- **No chat-header button**: Extensions cannot register a header badge button inside the chat toolbar yet; open Artifacts from the main navigation or the web side panel / command palette.
 - **No cross-computer file preview or native file download**: Extension Hub scopes do not expose remote file downloads (`GET /api/v1/machines/{mid}/file`) or `persona://file/...` actions yet. Remote files and unsupported formats (PDF, HTML, Office documents) display their location on the original computer with a **Copy path** action.
 - **Files created purely via shell commands without being mentioned**: Deliverables written silently by shell scripts and never mentioned in the assistant reply, closeout, or task artifacts are not discovered without inspecting every workspace's git status.

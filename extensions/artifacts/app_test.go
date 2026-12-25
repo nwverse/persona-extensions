@@ -690,8 +690,9 @@ func TestCollectorBoundedRequestsAndCacheInvalidation(t *testing.T) {
 	if _, err := app.HandleEvent(context.Background(), "agent.finished", nil); err != nil {
 		t.Fatalf("HandleEvent: %v", err)
 	}
-	if col.Cached() != nil {
-		t.Fatalf("expected cache invalidated after agent.finished")
+	src.calls.Store(0)
+	if _, err := col.Collect(context.Background(), false); err != nil || src.calls.Load() == 0 {
+		t.Fatalf("expected the hub to be read again after agent.finished (%d calls, %v)", src.calls.Load(), err)
 	}
 
 	// Test one-time backfill cap <= 41 requests.

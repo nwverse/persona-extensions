@@ -10,6 +10,7 @@ import (
 type texts struct {
 	title             string
 	allConversations  string
+	thisConversation  string
 	sessionFilter     string
 	searchPlaceholder string
 	refresh           string
@@ -62,6 +63,8 @@ type texts struct {
 
 	emptyTitle        string
 	emptyDetail       string
+	emptyHereTitle    string
+	emptyHereDetail   string
 	emptyFilterTitle  string
 	emptyFilterDetail string
 	errorTitle        string
@@ -94,6 +97,7 @@ type texts struct {
 var zhHansTexts = &texts{
 	title:             "产物",
 	allConversations:  "全部会话",
+	thisConversation:  "当前会话",
 	sessionFilter:     "会话",
 	searchPlaceholder: "搜索成品名称或来源",
 	refresh:           "刷新",
@@ -146,6 +150,8 @@ var zhHansTexts = &texts{
 
 	emptyTitle:        "还没有成品",
 	emptyDetail:       "对话或派出任务生成文档、表格、图片、报告等成品后，会自动出现在这里。",
+	emptyHereTitle:    "这个会话还没有成品",
+	emptyHereDetail:   "这个会话做出的文档、表格、图片等文件会出现在这里。要看别的会话，可以在上方切到「全部会话」。",
 	emptyFilterTitle:  "没有符合条件的成品",
 	emptyFilterDetail: "换个关键词或切换类型试试。",
 	errorTitle:        "暂时无法读取产物",
@@ -180,6 +186,7 @@ var zhHansTexts = &texts{
 var enTexts = &texts{
 	title:             "Artifacts",
 	allConversations:  "All conversations",
+	thisConversation:  "This conversation",
 	sessionFilter:     "Conversation",
 	searchPlaceholder: "Search deliverables or source",
 	refresh:           "Refresh",
@@ -232,6 +239,8 @@ var enTexts = &texts{
 
 	emptyTitle:        "No artifacts yet",
 	emptyDetail:       "Documents, spreadsheets, images, and reports created in your conversations or tasks will show up here.",
+	emptyHereTitle:    "Nothing made here yet",
+	emptyHereDetail:   "Documents, spreadsheets, images and other files made in this conversation show up here. To see other conversations, choose All conversations above.",
 	emptyFilterTitle:  "No matching artifacts",
 	emptyFilterDetail: "Try a different keyword or category.",
 	errorTitle:        "Could not load artifacts",
@@ -266,6 +275,7 @@ var enTexts = &texts{
 var jaTexts = &texts{
 	title:             "成果物",
 	allConversations:  "すべての会話",
+	thisConversation:  "この会話",
 	sessionFilter:     "会話",
 	searchPlaceholder: "成果物の名前や作成元を検索",
 	refresh:           "更新",
@@ -318,6 +328,8 @@ var jaTexts = &texts{
 
 	emptyTitle:        "成果物はまだありません",
 	emptyDetail:       "会話やタスクで作成したドキュメント、表、画像、レポートなどがここに集まります。",
+	emptyHereTitle:    "この会話の成果物はまだありません",
+	emptyHereDetail:   "この会話で作られたドキュメントや表、画像などがここに表示されます。ほかの会話は上の「すべての会話」から選べます。",
 	emptyFilterTitle:  "一致する成果物がありません",
 	emptyFilterDetail: "別のキーワードや種類を試してください。",
 	errorTitle:        "成果物を読み込めませんでした",

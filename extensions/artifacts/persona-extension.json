@@ -2,13 +2,13 @@
   "manifest_version": 1,
   "id": "artifacts",
   "name": "产物",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "icon": "assets/icon.png",
   "description": "汇总 Persona 对话和派出 Agent 做出来的成品文件（文档、表格、图片、PDF、网页、压缩包等），排除源码改动与过程日志。提供跨会话「产物」整页（手机与电脑通用）和网页右侧栏；支持置顶、按时间折叠、搜索与按类型筛选，以及对 hub 本机 Markdown、文本、表格和图片的安全预览。不改动也不删除原文件。",
   "publisher": "nwverse",
   "homepage": "https://github.com/nwverse/persona-extensions/blob/main/extensions/artifacts/README.md",
   "tags": ["产物", "文件", "预览", "会话"],
-  "engines": {"persona": ">=202612142114", "extension_protocol": 1},
+  "engines": {"persona": ">=202612260000", "extension_protocol": 1},
   "runtime": {
     "command": {
       "linux-amd64": "bin/artifacts-linux-amd64",
@@ -32,7 +32,7 @@
   "contributes": {
     "ui": [
       {"id": "all", "title": "产物", "placement": "nav_page", "icon": "doc"},
-      {"id": "panel", "title": "产物", "placement": "side_panel"}
+      {"id": "panel", "title": "产物", "placement": "side_panel", "icon": "doc", "conversation": true}
     ],
     "events": [
       {"id": "refresh", "subscribe": ["agent.finished", "todo.changed"]}
