@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -476,6 +477,9 @@ func (c *Collector) Collect(ctx context.Context, force bool) (*Catalog, error) {
 	// recent window are never lost across refreshes or restarts.
 	candidates := make([]Artifact, 0, len(persisted.Artifacts)+32)
 	for _, prev := range persisted.Artifacts {
+		if isPageCapture(prev.Kind, path.Base(prev.Path)) {
+			continue // Saved before captures were left out.
+		}
 		// Re-normalize any legacy persisted local paths through current home aliases.
 		if prev.IsLocal {
 			if _, _, canon, ok := ClassifyPathWithHome(prev.Path, true, home, false); ok {

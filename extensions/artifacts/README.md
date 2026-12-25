@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md)
 
-**Artifacts** is an optional Persona extension that collects user-facing deliverables produced across your Persona conversations and dispatched Agents—documents, spreadsheets, presentations, PDFs, images, web pages, media, and archives—while filtering out source code edits, test files, logs, and temporary scripts.
+**Artifacts** is an optional Persona extension that collects user-facing deliverables produced across your Persona conversations and dispatched Agents—documents, spreadsheets, presentations, PDFs, images, web pages, media, and archives—while filtering out source code edits, test files, logs, and temporary scripts. Images named like page-test captures (`desktop`, `mobile`, `tablet` or `laptop`, then a 3–4 digit width, such as `desktop-1440-home.png`) are not listed either, even when a task registers them as evidence.
 
 It installs optionally and leaves Persona unchanged when not installed. Original files on disk are never modified or deleted.
 

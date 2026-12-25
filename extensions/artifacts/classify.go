@@ -291,6 +291,15 @@ var processScreenshotTokens = []string{
 	"screenshot", "verify", "before", "after", "smoke", "debug", "snap", "e2e", "trace", "diff",
 }
 
+// rePageCapture matches what Agents name the captures of a page they test: <device>-<width>-….
+var rePageCapture = regexp.MustCompile(`(?i)^(?:desktop|mobile|tablet|laptop)-[0-9]{3,4}-`)
+
+// isPageCapture reports whether an image is a page-test capture. Those are evidence, not deliverables, even when a
+// task registers them.
+func isPageCapture(kind ArtifactKind, base string) bool {
+	return kind == KindImage && rePageCapture.MatchString(base)
+}
+
 // IsSensitiveName reports whether a filename looks like credentials, keys, or secrets.
 func IsSensitiveName(base string) bool {
 	lower := strings.ToLower(strings.TrimSpace(base))
@@ -511,6 +520,9 @@ func ClassifyPathWithHome(raw string, explicit bool, ha HomeAliases, allowRemote
 		}
 	}
 
+	if isPageCapture(kind, base) {
+		return "", "", "", false
+	}
 	if kind == KindImage && !explicit {
 		for _, tok := range processScreenshotTokens {
 			if strings.Contains(lowerBase, tok) {
