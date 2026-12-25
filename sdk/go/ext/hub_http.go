@@ -42,10 +42,12 @@ type HubHTTPClient struct {
 type HubHTTPOption func(*HubHTTPClient)
 
 // WithHTTPClient replaces the underlying *http.Client used by HubHTTPClient. A nil client is ignored.
+// The supplied client is shallow-copied and configured with NoRedirectCheck so the caller's client is not mutated
+// and redirects cannot leak the hub Bearer token.
 func WithHTTPClient(client *http.Client) HubHTTPOption {
 	return func(c *HubHTTPClient) {
 		if client != nil {
-			c.client = client
+			c.client = CloneNoRedirectClient(client)
 		}
 	}
 }
@@ -68,7 +70,7 @@ func NewHubHTTPClient(baseURL, token string, opts ...HubHTTPOption) (*HubHTTPCli
 	c := &HubHTTPClient{
 		baseURL: baseURL,
 		token:   token,
-		client:  &http.Client{Timeout: hubHTTPDefaultTimeout},
+		client:  NewSafeHTTPClient(hubHTTPDefaultTimeout),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -151,7 +153,7 @@ func HubHeaders(token string) http.Header {
 	return http.Header{
 		"Authorization":              {"Bearer " + token},
 		"X-Persona-Client":           {"go-sdk/1"},
-		"X-Persona-Client-Protocol":  {"2"},
+		"X-Persona-Client-Protocol":  {"3"},
 		"X-Persona-Min-Hub-Protocol": {"1"},
 	}
 }
@@ -229,12 +231,12 @@ func (c *HubHTTPClient) doJSONHeaders(ctx context.Context, method, path string, 
 	if out == nil {
 		return headers, nil
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, hubHTTPMaxSuccessBody+1))
+	raw, err := ReadBounded(resp.Body, hubHTTPMaxSuccessBody)
 	if err != nil {
+		if errors.Is(err, ErrResponseTooLarge) {
+			return nil, fmt.Errorf("ext: hub HTTP %s %s response exceeds %d bytes", method, path, hubHTTPMaxSuccessBody)
+		}
 		return nil, err
-	}
-	if len(raw) > hubHTTPMaxSuccessBody {
-		return nil, fmt.Errorf("ext: hub HTTP %s %s response exceeds %d bytes", method, path, hubHTTPMaxSuccessBody)
 	}
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return nil, fmt.Errorf("ext: hub HTTP %s %s returned empty body", method, path)
@@ -438,10 +440,13 @@ type NotifyRequest struct {
 	// Category is one of the manifest's notification_categories ids for this alert (#13402). Check
 	// Init.On("notification_categories", category) first and skip a category the owner switched off; a hub without
 	// the extension_notify_categories feature ignores the field and delivers the alert uncategorized.
-	Category string              `json:"category,omitempty"`
-	UI       string              `json:"ui,omitempty"`
-	State    string              `json:"state,omitempty"`
-	Actions  []wire.NotifyAction `json:"actions,omitempty"`
+	Category string `json:"category,omitempty"`
+	UI       string `json:"ui,omitempty"`
+	State    string `json:"state,omitempty"`
+	// Actions are at most three buttons. A traditional action runs the notification's ui.action; an action with
+	// Quick set instead runs that declared shortcut and must not carry the legacy Input prompt. Quick-only alerts
+	// cannot name UI/State: older clients then fail closed rather than invoking the unapproved ui.action fallback.
+	Actions []wire.NotifyAction `json:"actions,omitempty"`
 }
 
 // NotifyResult is the response of POST /api/v1/notify.
@@ -687,6 +692,11 @@ type todoExternalRunEnvelope struct {
 }
 
 // ListTodos lists to-dos visible to this extension via GET /api/v1/todos (scope: todos.read).
+//
+// Deprecated: the mixed /todos ledger is the compatibility-window N-1 read.
+// New code reads ListTasks and ListPersonalTodoItems separately (or
+// ReadOwnerLedger). This method disappears with the /todos prefix after
+// client_protocol=3 adoption; it is retained for older hubs only.
 func (c *HubHTTPClient) ListTodos(ctx context.Context, opts ListTodosOptions) (TodoListResult, error) {
 	if opts.Limit < 0 {
 		return TodoListResult{}, errors.New("ext: limit must be non-negative")
@@ -715,6 +725,10 @@ func (c *HubHTTPClient) ListTodos(ctx context.Context, opts ListTodosOptions) (T
 }
 
 // GetTodo fetches one to-do and its optional detail metadata via GET /api/v1/todos/{id} (scope: todos.read).
+//
+// Deprecated: use GetTask for a Core task or GetPersonalTodoItem for a
+// personal checklist item. This compatibility method remains until the
+// /todos prefix retires.
 func (c *HubHTTPClient) GetTodo(ctx context.Context, id string) (TodoDetail, error) {
 	escaped, err := escapePathID("todo", id)
 	if err != nil {
@@ -743,6 +757,10 @@ func (c *HubHTTPClient) GetTodo(ctx context.Context, id string) (TodoDetail, err
 }
 
 // CreateTodo creates a to-do via POST /api/v1/todos (scope: todos.write).
+//
+// Deprecated: use CreateTask for a Core AI-execution task or
+// CreatePersonalTodoItem for a personal checklist item. This compatibility
+// method remains until the /todos prefix retires.
 func (c *HubHTTPClient) CreateTodo(ctx context.Context, req CreateTodoRequest) (Todo, error) {
 	var env todoEnvelope
 	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/todos", nil, req, &env); err != nil {
@@ -755,6 +773,10 @@ func (c *HubHTTPClient) CreateTodo(ctx context.Context, req CreateTodoRequest) (
 }
 
 // UpdateTodo edits a to-do via PATCH /api/v1/todos/{id} (scope: todos.write).
+//
+// Deprecated: use UpdateTask for a Core task or UpdatePersonalTodoItem for a
+// personal checklist item. This compatibility method remains until the
+// /todos prefix retires.
 func (c *HubHTTPClient) UpdateTodo(ctx context.Context, id string, req UpdateTodoRequest) (Todo, error) {
 	escaped, err := escapePathID("todo", id)
 	if err != nil {
@@ -771,6 +793,9 @@ func (c *HubHTTPClient) UpdateTodo(ctx context.Context, id string, req UpdateTod
 }
 
 // RecordTodoOutcome writes an outcome decision on a to-do via POST /api/v1/todos/{id}/decisions (scope: todos.write).
+//
+// Deprecated: use RecordTaskOutcome for a Core task. This compatibility
+// method remains for N-1 hubs until the /todos prefix retires.
 func (c *HubHTTPClient) RecordTodoOutcome(ctx context.Context, todoID string, req TodoOutcomeRequest) (TodoOutcomeResult, error) {
 	escaped, err := escapePathID("todo", todoID)
 	if err != nil {
@@ -804,6 +829,9 @@ func (c *HubHTTPClient) RecordTodoOutcome(ctx context.Context, todoID string, re
 
 // PutTodoExternalRun links or updates an external workflow run on a to-do via PUT /api/v1/todos/{id}/external-run
 // (scope: todos.write).
+//
+// Deprecated: use SetTaskExternalRun for a Core task. This compatibility
+// method remains for N-1 hubs until the /todos prefix retires.
 func (c *HubHTTPClient) PutTodoExternalRun(ctx context.Context, todoID string, run wire.TodoEventExternalRun) (TodoExternalRunResult, error) {
 	escaped, err := escapePathID("todo", todoID)
 	if err != nil {
@@ -821,6 +849,9 @@ func (c *HubHTTPClient) PutTodoExternalRun(ctx context.Context, todoID string, r
 
 // DeleteTodoExternalRun unlinks any external workflow run from a to-do via DELETE /api/v1/todos/{id}/external-run
 // (scope: todos.write).
+//
+// Deprecated: use ClearTaskExternalRun for a Core task. This compatibility
+// method remains for N-1 hubs until the /todos prefix retires.
 func (c *HubHTTPClient) DeleteTodoExternalRun(ctx context.Context, todoID string) (TodoExternalRunResult, error) {
 	escaped, err := escapePathID("todo", todoID)
 	if err != nil {

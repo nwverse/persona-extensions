@@ -176,6 +176,9 @@ type UpgradeSpec struct {
 	// Once the new version is up the hub calls its upgrade.health; an error rolls the upgrade back and restores the
 	// snapshot.
 	HealthCheck bool `json:"health_check,omitempty"`
+	// Declares a persistent writer whose package replacement needs a fresh drain receipt bound to the running instance
+	// and manifest revision. Storage, connector, channel and node declarations imply the same requirement.
+	WriterDrain bool `json:"writer_drain,omitempty"`
 }
 
 type Dependency struct {
@@ -350,12 +353,14 @@ type SecretsPermission struct {
 	Keys []string `json:"keys"`
 }
 
-// StoragePermission: default-deny installation-scoped business data, separate from credentials. Only declared logical
-// keys or literal prefixes ending in *; no filesystem, SQL, hub or network access. CAS and transactions use existing
-// RPC limits and host quotas. Queue and blob methods additionally require their flags.
+// StoragePermission: default-deny installation-scoped business data, separate from credentials. Declare exact
+// structured record collections and, separately, logical KV keys or literal prefixes ending in *. No filesystem, SQL,
+// hub or network access. CAS and transactions use existing RPC limits and host quotas. Queue and blob methods
+// additionally require their flags; records never imply KV access.
 type StoragePermission struct {
 	Keys     []string `json:"keys,omitempty"`
 	Patterns []string `json:"patterns,omitempty"`
+	Records  []string `json:"records,omitempty"`
 	Queues   bool     `json:"queues,omitempty"`
 	Blobs    bool     `json:"blobs,omitempty"`
 }
@@ -402,6 +407,7 @@ type Contributes struct {
 	SecretProviders        []SecretProviderItem       `json:"secret_providers,omitempty"`
 	LarkTokenProviders     []LarkTokenProviderItem    `json:"lark_token_providers,omitempty"`
 	RepositoryProviders    []RepositoryProviderItem   `json:"repository_providers,omitempty"`
+	DeploymentVerifiers    []DeploymentVerifierItem   `json:"deployment_verifiers,omitempty"`
 	TextLookup             []TextLookupItem           `json:"text_lookup,omitempty"`
 	MemorySources          []MemorySourceItem         `json:"memory_sources,omitempty"`
 	DiskOffload            []DiskOffloadItem          `json:"disk_offload,omitempty"`
@@ -422,7 +428,7 @@ func (v *Contributes) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	declared := map[string]json.RawMessage{}
-	for _, key := range []string{"connectors", "voice", "transcription", "meeting_audio", "speech", "computer", "browser", "iphone", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "mcp_tools", "prompt_sections", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "schedules", "notification_categories", "inbox_scopes", "error_reports", "auth_relay", "secret_providers", "lark_token_providers", "repository_providers", "text_lookup", "memory_sources", "disk_offload", "web_shells", "web_surfaces", "cloud_hosts", "code_intelligence", "terminal_sessions", "outbound", "messaging"} {
+	for _, key := range []string{"connectors", "voice", "transcription", "meeting_audio", "speech", "computer", "browser", "iphone", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "mcp_tools", "prompt_sections", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "schedules", "notification_categories", "inbox_scopes", "error_reports", "auth_relay", "secret_providers", "lark_token_providers", "repository_providers", "deployment_verifiers", "text_lookup", "memory_sources", "disk_offload", "web_shells", "web_surfaces", "cloud_hosts", "code_intelligence", "terminal_sessions", "outbound", "messaging"} {
 		if value, ok := extra[key]; ok {
 			declared[key] = value
 			delete(extra, key)
@@ -454,7 +460,7 @@ func (v Contributes) MarshalJSON() ([]byte, error) {
 	}
 	for key, value := range v.AdditionalProperties {
 		switch key {
-		case "connectors", "voice", "transcription", "meeting_audio", "speech", "computer", "browser", "iphone", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "mcp_tools", "prompt_sections", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "schedules", "notification_categories", "inbox_scopes", "error_reports", "auth_relay", "secret_providers", "lark_token_providers", "repository_providers", "text_lookup", "memory_sources", "disk_offload", "web_shells", "web_surfaces", "cloud_hosts", "code_intelligence", "terminal_sessions", "outbound", "messaging":
+		case "connectors", "voice", "transcription", "meeting_audio", "speech", "computer", "browser", "iphone", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "mcp_tools", "prompt_sections", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "schedules", "notification_categories", "inbox_scopes", "error_reports", "auth_relay", "secret_providers", "lark_token_providers", "repository_providers", "deployment_verifiers", "text_lookup", "memory_sources", "disk_offload", "web_shells", "web_surfaces", "cloud_hosts", "code_intelligence", "terminal_sessions", "outbound", "messaging":
 			continue
 		}
 		fields[key] = value
@@ -885,6 +891,30 @@ type RepositoryProviderItem struct {
 	// What else the program answers (#11584): pr_status, the state of a pull request for delivery checks
 	// (repo.pr_status). Without it the manager reads repo.describe's state. Each at most once.
 	Capabilities []string `json:"capabilities,omitempty"`
+}
+
+// DeploymentVerifierContributionID: identifies one deployment_verifiers contribution within its extension.
+type DeploymentVerifierContributionID string
+
+// String returns the ID as it is on the wire.
+func (v DeploymentVerifierContributionID) String() string { return string(v) }
+
+// DeploymentVerifierItem: A read-only external deployment verifier for the declared environments and hosts or
+// repositories: the manager asks the program (deploy.check; deployment.schema.json) and re-checks every answer. Needs
+// the program to speak the protocol. Reserved environment local_hub is refused, and any (environment, repository) or
+// (environment, host) pair already claimed by another installed extension or item fails validation.
+type DeploymentVerifierItem struct {
+	ID DeploymentVerifierContributionID `json:"id"`
+	// Display name for this deployment verifier (1 to 80 characters, not only spaces, no control characters).
+	Name string `json:"name"`
+	// The deployment environments this verifier checks (1 to 16 distinct identifiers; local_hub is reserved).
+	Environments []string `json:"environments"`
+	// Exact lowercase repository host names this verifier covers (1 to 16; not an IP address). At least one of hosts or
+	// repositories is required.
+	Hosts []string `json:"hosts,omitempty"`
+	// Exact canonical repositories (<host>/<path>) this verifier covers (1 to 64). At least one of hosts or repositories
+	// is required.
+	Repositories []string `json:"repositories,omitempty"`
 }
 
 // TextLookupContributionID: identifies one text_lookup dictionary within its extension.
@@ -1485,8 +1515,10 @@ type ModelChannelItem struct {
 }
 
 type APIItem struct {
-	ID       string       `json:"id"`
-	Prefix   string       `json:"prefix"`
+	ID     string `json:"id"`
+	Prefix string `json:"prefix"`
+	// Optional "<METHOD> /<subpath>" routes relative to /api/v1/<prefix>; empty keeps the whole prefix.
+	Routes   []string     `json:"routes,omitempty"`
 	Features []string     `json:"features,omitempty"`
 	Events   []string     `json:"events,omitempty"`
 	Receipts []APIReceipt `json:"receipts,omitempty"`
@@ -1632,7 +1664,7 @@ type UIItem struct {
 	FallbackUI string `json:"fallback_ui,omitempty"`
 	// launcher_section only.
 	Hosts []string `json:"hosts,omitempty"`
-	// nav_page only.
+	// A nav_page, or a side_panel opened from a conversation (conversation).
 	Icon string `json:"icon,omitempty"`
 	// nav_page only: the icon's named color in the sidebar, the same colors as a row's icon_color, drawn only while the
 	// owner chose Colored sidebar icons (#10822); without it the icon stays the sidebar's neutral ink.
@@ -1652,6 +1684,9 @@ type UIItem struct {
 	WebBundle *WebBundle `json:"web_bundle,omitempty"`
 	// Full pages and side panels only: the files a button of this page (action.upload) may take from the user.
 	Upload *UIUpload `json:"upload,omitempty"`
+	// Experimental. side_panel only: the app offers the panel in a conversation's header and tells it which conversation
+	// is shown (UIParams.conversation). Needs assistant.read for Persona conversations, agents.read for Agent sessions.
+	Conversation bool `json:"conversation,omitempty"`
 }
 
 // UIUpload: the files a page takes from the user (docs "Files from the user"): the hub refuses any other type, a
@@ -1751,12 +1786,20 @@ type AgentSourceItem struct {
 }
 
 type ChannelItem struct {
-	ID           string              `json:"id"`
-	Name         string              `json:"name"`
-	Kind         string              `json:"kind"`
-	Connector    string              `json:"connector,omitempty"`
-	Bind         string              `json:"bind,omitempty"`
-	Description  string              `json:"description,omitempty"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Kind        string `json:"kind"`
+	Connector   string `json:"connector,omitempty"`
+	Bind        string `json:"bind,omitempty"`
+	Description string `json:"description,omitempty"`
+	// This channel posts the turn's final answer back into the source conversation as the owner themselves, so the
+	// prompt addresses the chat directly and avoids duplicate sends.
+	OwnerReply bool `json:"owner_reply,omitempty"`
+	// Optional model-configuration purpose for newly opened non-main conversations on this channel.
+	DefaultPurpose string `json:"default_purpose,omitempty"`
+	// Connector send tool names belonging to this channel's chat app that the assistant must not call again for the same
+	// conversation when owner_reply is true.
+	SendTools    []string            `json:"send_tools,omitempty"`
 	Capabilities ChannelCapabilities `json:"capabilities"`
 }
 
@@ -1785,15 +1828,66 @@ type EventsItem struct {
 }
 
 // ShortcutItem: an action of the extension the system runs (docs "System placements"): Shortcuts and Siri on iPhone,
-// Mac and Apple Watch. The hub asks the extension shortcut.run with the values.
+// Mac and Apple Watch. The hub asks the extension shortcut.run with the values. `quick` opts this action into the
+// scoped quick-action contract: calls must carry the typed `quick` request and an owner approval bound to this
+// declaration; the legacy string `values` form is then refused.
 type ShortcutItem struct {
 	ID          string          `json:"id"`
 	Title       string          `json:"title"`
 	Description string          `json:"description,omitempty"`
 	Params      []ShortcutParam `json:"params,omitempty"`
 	// A whole page of the same extension (nav_page or extension_page) the app opens to show more of the result.
-	UI string `json:"ui,omitempty"`
+	UI    string           `json:"ui,omitempty"`
+	Quick *QuickActionSpec `json:"quick,omitempty"`
 }
+
+// QuickActionSpec: the narrow declaration of one quick action. `audience=answer` allows approved answer devices and
+// full devices; `full` allows full devices only. `sources` lists the entry surfaces that may run it. `min`/`max`
+// bound an integer input and `max_text_bytes` bounds UTF-8 text; the extension still applies its own business
+// validation. `requires_occurrence` demands a live, single-choice notification occurrence for notification-source
+// calls.
+type QuickActionSpec struct {
+	InputKind string   `json:"input_kind"`
+	Audience  string   `json:"audience"`
+	Sources   []string `json:"sources"`
+	// integer input only; inclusive.
+	Min *int `json:"min,omitempty"`
+	// integer input only; inclusive.
+	Max *int `json:"max,omitempty"`
+	// text input only; maximum UTF-8 bytes.
+	MaxTextBytes       int  `json:"max_text_bytes,omitempty"`
+	RequiresOccurrence bool `json:"requires_occurrence,omitempty"`
+}
+
+// Values of QuickInputKind.
+const (
+	QuickInputKindNone    = "none"
+	QuickInputKindOption  = "option"
+	QuickInputKindInteger = "integer"
+	QuickInputKindText    = "text"
+)
+
+// QuickInputKinds are the values of QuickInputKind, in order.
+var QuickInputKinds = []string{"none", "option", "integer", "text"}
+
+// Values of QuickAudience.
+const (
+	QuickAudienceFull   = "full"
+	QuickAudienceAnswer = "answer"
+)
+
+// QuickAudiences are the values of QuickAudience, in order.
+var QuickAudiences = []string{"full", "answer"}
+
+// Values of QuickSource.
+const (
+	QuickSourceWatch        = "watch"
+	QuickSourceShortcut     = "shortcut"
+	QuickSourceNotification = "notification"
+)
+
+// QuickSources are the values of QuickSource, in order.
+var QuickSources = []string{"watch", "shortcut", "notification"}
 
 // ShortcutParam: A value the shortcut asks for; it reaches the extension as a string (a toggle's "true" / "false").
 type ShortcutParam struct {
@@ -2272,10 +2366,12 @@ const (
 	HubCapabilityAppointmentCalls              = "appointment_calls"
 	HubCapabilityModelCacheSystem              = "model_cache_system"
 	HubCapabilityExtensionDrain                = "extension_drain"
+	HubCapabilityQuickActions                  = "quick_actions"
+	HubCapabilityStorageRecords                = "storage_records"
 )
 
 // HubCapabilities are the values of HubCapability, in order.
-var HubCapabilities = []string{"inbox_group", "inbox_group_state", "tool_images", "tool_views", "release_entities", "memory_applicability", "memory_applicability_reincluded", "assistant_session_places", "style_cards", "appointments", "model_candidate_effort", "appointment_calls", "model_cache_system", "extension_drain"}
+var HubCapabilities = []string{"inbox_group", "inbox_group_state", "tool_images", "tool_views", "release_entities", "memory_applicability", "memory_applicability_reincluded", "assistant_session_places", "style_cards", "appointments", "model_candidate_effort", "appointment_calls", "model_cache_system", "extension_drain", "quick_actions", "storage_records"}
 
 // InitializeParams: what the hub sends first. The extension is under extension; hubs before the rename (#1844) send
 // it as plugin, newer hubs send both.
@@ -2310,6 +2406,12 @@ type HubInfo struct {
 	ExtensionPoints map[string]int `json:"extension_points"`
 	Role            string         `json:"role,omitempty"`
 	Timezone        string         `json:"timezone,omitempty"`
+	// Trusted anonymous pseudonym for this hub's owner, stable across extension installations; present for
+	// record-capable initialization.
+	OwnerRef string `json:"owner_ref,omitempty"`
+	// Trusted anonymous pseudonym for the extension's stable storage identity; survives explicit data restore and is
+	// never selected by the plugin.
+	InstallationRef string `json:"installation_ref,omitempty"`
 	// The user's language (zh-Hans, en, ja; see docs/protocol/i18n.md); empty means zh-Hans.
 	Locale       string   `json:"locale,omitempty"`
 	Capabilities []string `json:"capabilities,omitempty"`
@@ -2373,6 +2475,51 @@ type UIParams struct {
 	Item                      *UIInboxItem            `json:"item,omitempty"`
 	// ui.action only, for an action with upload: the files the user picked, in the order picked.
 	Files []UIFile `json:"files,omitempty"`
+	// Experimental. A side_panel with conversation only: the conversation beside it, when the extension may read that
+	// kind.
+	Conversation *UIConversation `json:"conversation,omitempty"`
+}
+
+// UIConversationKind: assistant: a Persona conversation (assistant.read). agent: an Agent session (agents.read).
+// A value this side does not know keeps its raw string and is not Valid.
+type UIConversationKind string
+
+const (
+	UIConversationKindAssistant UIConversationKind = "assistant"
+	UIConversationKindAgent     UIConversationKind = "agent"
+)
+
+// UIConversationKinds are the values of UIConversationKind, in order.
+var UIConversationKinds = []UIConversationKind{UIConversationKindAssistant, UIConversationKindAgent}
+
+// Valid reports whether v is one of UIConversationKinds.
+func (v UIConversationKind) Valid() bool {
+	switch v {
+	case UIConversationKindAssistant, UIConversationKindAgent:
+		return true
+	}
+	return false
+}
+
+// UIConversationID: A conversation's id (assistant.conversations), or an Agent session's.
+type UIConversationID string
+
+// String returns the ID as it is on the wire.
+func (v UIConversationID) String() string { return string(v) }
+
+// UIConversationMachineID: the computer an Agent session is on.
+type UIConversationMachineID string
+
+// String returns the ID as it is on the wire.
+func (v UIConversationMachineID) String() string { return string(v) }
+
+// UIConversation: the conversation a side panel is shown beside (docs "Opened from a conversation"): only what names
+// it, never its title or messages.
+type UIConversation struct {
+	Kind UIConversationKind `json:"kind"`
+	ID   UIConversationID   `json:"id"`
+	// agent only.
+	MachineID UIConversationMachineID `json:"machine_id,omitempty"`
 }
 
 // UIFile: A file the user uploaded for an action (docs "Files from the user"): its name as the user's file was called
@@ -2582,13 +2729,14 @@ type WidgetPush struct {
 
 // ShortcutPlace: an extension's action the system runs (GET …/extensions/-/shortcuts).
 type ShortcutPlace struct {
-	Extension     string          `json:"extension"`
-	ExtensionName string          `json:"extension_name,omitempty"`
-	ID            string          `json:"id"`
-	Title         string          `json:"title"`
-	Description   string          `json:"description,omitempty"`
-	Params        []ShortcutParam `json:"params,omitempty"`
-	UI            string          `json:"ui,omitempty"`
+	Extension     string           `json:"extension"`
+	ExtensionName string           `json:"extension_name,omitempty"`
+	ID            string           `json:"id"`
+	Title         string           `json:"title"`
+	Description   string           `json:"description,omitempty"`
+	Params        []ShortcutParam  `json:"params,omitempty"`
+	UI            string           `json:"ui,omitempty"`
+	Quick         *QuickActionSpec `json:"quick,omitempty"`
 }
 
 type ShortcutPlaces struct {
@@ -2596,9 +2744,11 @@ type ShortcutPlaces struct {
 }
 
 // ShortcutRequest: an app's POST …/extensions/{id}/-/shortcut/{sid}: the params' values (strings) and the context
-// (tz, locale, platform, ui_version).
+// (tz, locale, platform, ui_version). A shortcut declared `quick` must send `quick` instead of `values`; the manager
+// replaces any caller-supplied identity or source inside it with the authenticated truth.
 type ShortcutRequest struct {
 	Values  map[string]string `json:"values,omitempty"`
+	Quick   *QuickRequest     `json:"quick,omitempty"`
 	Context *UIContext        `json:"context,omitempty"`
 }
 
@@ -2606,6 +2756,7 @@ type ShortcutRequest struct {
 type ShortcutRunParams struct {
 	Contribution string            `json:"contribution"`
 	Values       map[string]string `json:"values"`
+	Quick        *QuickRequest     `json:"quick,omitempty"`
 	UIVersion    int               `json:"ui_version"`
 	TZ           string            `json:"tz,omitempty"`
 	Locale       string            `json:"locale,omitempty"`
@@ -2613,10 +2764,127 @@ type ShortcutRunParams struct {
 }
 
 // ShortcutResult: what shortcut.run answers (and the app gets): a sentence Siri says or shows, and a view held to the
-// large widget's subset (the result card).
+// large widget's subset (the result card). A quick action answers only `quick` (a bounded snapshot, ticket or
+// receipt), never a page or navigation.
 type ShortcutResult struct {
-	Text string `json:"text,omitempty"`
-	View *View  `json:"view,omitempty"`
+	Text  string       `json:"text,omitempty"`
+	View  *View        `json:"view,omitempty"`
+	Quick *QuickResult `json:"quick,omitempty"`
+}
+
+// QuickOperationID: A client-generated idempotency key for one intended operation; reused unchanged across retries
+// and lost responses.
+type QuickOperationID string
+
+// String returns the ID as it is on the wire.
+func (v QuickOperationID) String() string { return string(v) }
+
+// QuickRequest: one typed call to a quick action. `snapshot` reads bounded current metrics/options, `prepare`
+// validates the intended input and issues a short-lived ticket, `execute` commits it (with the ticket or a
+// notification occurrence), and `receipt` looks up the original outcome by operation id. Each mode allows only its
+// documented fields. `caller` is populated by the manager from authenticated context and is ignored from clients.
+type QuickRequest struct {
+	Mode          string           `json:"mode"`
+	OperationID   QuickOperationID `json:"operation_id,omitempty"`
+	Ticket        string           `json:"ticket,omitempty"`
+	OccurrenceRef string           `json:"occurrence_ref,omitempty"`
+	Input         *QuickInput      `json:"input,omitempty"`
+	Caller        *QuickCaller     `json:"caller,omitempty"`
+}
+
+// Values of QuickMode.
+const (
+	QuickModeSnapshot = "snapshot"
+	QuickModePrepare  = "prepare"
+	QuickModeExecute  = "execute"
+	QuickModeReceipt  = "receipt"
+)
+
+// QuickModes are the values of QuickMode, in order.
+var QuickModes = []string{"snapshot", "prepare", "execute", "receipt"}
+
+// QuickInput: exactly one value, matching the declaration's input_kind: option_id for `option`, integer for
+// `integer`, text for `text`; none sends no input.
+type QuickInput struct {
+	OptionID string `json:"option_id,omitempty"`
+	Integer  *int64 `json:"integer,omitempty"`
+	Text     string `json:"text,omitempty"`
+}
+
+// QuickCaller: authenticated execution truth filled by the manager and never accepted from a client: the device
+// identity, its role and the derived entry source. Extensions may use it for ownership and audit, never for choosing
+// a conversation, space or manager.
+type QuickCaller struct {
+	DeviceID string `json:"device_id"`
+	Role     string `json:"role"`
+	Source   string `json:"source"`
+	// Opaque current extension installation generation resolved by the manager; a reinstall changes it.
+	Installation string `json:"installation"`
+	// The authenticated hub/owner partition resolved by the manager.
+	Owner string `json:"owner"`
+}
+
+// QuickSnapshot: A bounded, machine-readable read: numeric metrics and selectable options only. The extension owns
+// their meaning, units, goals and default amounts; no records, notes, pages or navigation.
+type QuickSnapshot struct {
+	ObservedAt time.Time     `json:"observed_at"`
+	ValidUntil time.Time     `json:"valid_until"`
+	DayEnd     time.Time     `json:"day_end,omitzero"`
+	Timezone   string        `json:"timezone,omitempty"`
+	Metrics    []QuickMetric `json:"metrics"`
+	Options    []QuickOption `json:"options"`
+}
+
+type QuickMetric struct {
+	ID    string `json:"id"`
+	Value int64  `json:"value"`
+	Scale int    `json:"scale"`
+	Goal  *int64 `json:"goal,omitempty"`
+	Unit  string `json:"unit"`
+}
+
+type QuickOption struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+}
+
+// QuickTicket: A short-lived manager-issued execution permit bound to this device, action, operation id and prepared
+// input. It is not the business idempotency key.
+type QuickTicket struct {
+	Token     string    `json:"token"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// QuickReceipt: the durable outcome of one operation. `received` means persistently accepted (for example a tell),
+// `committed` means the business change and receipt committed, `delivered` and `executed` require their own evidence.
+// A retry with the same operation and input returns the original receipt with duplicate=true; different input
+// conflicts.
+type QuickReceipt struct {
+	OperationID QuickOperationID `json:"operation_id"`
+	ReceiptID   string           `json:"receipt_id"`
+	Status      string           `json:"status"`
+	Duplicate   bool             `json:"duplicate"`
+	ConfirmedAt time.Time        `json:"confirmed_at"`
+	Message     string           `json:"message,omitempty"`
+}
+
+// Values of QuickReceiptStatus.
+const (
+	QuickReceiptStatusReceived  = "received"
+	QuickReceiptStatusCommitted = "committed"
+	QuickReceiptStatusDelivered = "delivered"
+	QuickReceiptStatusExecuted  = "executed"
+)
+
+// QuickReceiptStatuses are the values of QuickReceiptStatus, in order.
+var QuickReceiptStatuses = []string{"received", "committed", "delivered", "executed"}
+
+// QuickResult: exactly the field for the requested mode: snapshot for snapshot, ticket for prepare, receipt for
+// execute/receipt.
+type QuickResult struct {
+	Snapshot *QuickSnapshot `json:"snapshot,omitempty"`
+	Ticket   *QuickTicket   `json:"ticket,omitempty"`
+	Receipt  *QuickReceipt  `json:"receipt,omitempty"`
 }
 
 // NotifyOccurrenceKey: one durable acceptance per installation and key. Independent of notification replacement IDs.
@@ -2640,8 +2908,10 @@ type NotifyResult struct {
 	Duplicate bool   `json:"duplicate,omitempty"`
 }
 
-// NotifyAction: A button on an extension's notification (POST /api/v1/notify actions, at most 3). A tap runs
-// ui.action on the notification's ui with this id; input asks for a line of text first (values.text).
+// NotifyAction: A button on an extension's notification (POST /api/v1/notify actions, at most 3). A traditional
+// button runs ui.action on the notification's ui with this id and input asks for a line of text first (values.text).
+// A button with `quick` instead runs only the declared scoped shortcut: it never falls through to ui.action and
+// cannot use the legacy free-text `input` prompt.
 type NotifyAction struct {
 	ID    string `json:"id"`
 	Title string `json:"title"`
@@ -2649,6 +2919,17 @@ type NotifyAction struct {
 	// Open the app to run it; otherwise it runs in the background and its toast is shown as a notification.
 	Foreground bool               `json:"foreground,omitempty"`
 	Input      *NotifyActionInput `json:"input,omitempty"`
+	Quick      *NotifyQuickAction `json:"quick,omitempty"`
+}
+
+// NotifyQuickAction: A restricted notification button target. `shortcut` must be a declared quick action whose
+// sources include notification; `occurrence_ref` is the unguessable, plugin-issued notification instance that the
+// action consumes once. The hub validates the reference shape and installation at send time; the Manager rechecks
+// declaration and approval on the call, and the plugin validates occurrence state, expiry, revision and the allowed
+// action/input.
+type NotifyQuickAction struct {
+	Shortcut      string `json:"shortcut"`
+	OccurrenceRef string `json:"occurrence_ref,omitempty"`
 }
 
 type NotifyActionInput struct {
@@ -2983,8 +3264,8 @@ func (v LarkTokenType) Valid() bool {
 
 // LarkTenantTokenParams: lark_tokens.tenant's parameters: the app whose tenant access token the hub needs now (it
 // keeps the answer until expires_in runs out, then asks again). Only the manager calls it. domain is the open
-// platform's base URL the hub calls with the token: https://open.feishu.cn, https://open.larksuite.com or a private
-// deployment's.
+// platform's base URL the hub calls with the token: https://open.feishu.cn/ or https://open.larksuite.com/ for the
+// public endpoints, or a private deployment URL.
 type LarkTenantTokenParams struct {
 	Contribution string    `json:"contribution"`
 	AppID        LarkAppID `json:"app_id"`
@@ -3292,7 +3573,8 @@ var ButtonRoles = []string{"normal", "destructive"}
 
 // Placement: A slot in the apps an extension draws at (docs "UI slots"). extension_page is plugin_page's new name (UI
 // version 3): the hub takes both and answers the new API with extension_page, the old one with plugin_page.
-// side_panel is a page the Web opens in the right-hand panel beside any page; clients that do not know it ignore it.
+// side_panel is a page the Web opens in the right-hand panel beside any page; meetings_section is a section on the
+// Meetings page; clients that do not know either ignore it.
 const (
 	PlacementPluginPage      = "plugin_page"
 	PlacementLauncherSection = "launcher_section"
@@ -3304,10 +3586,11 @@ const (
 	PlacementWidget          = "widget"
 	PlacementCapsuleCard     = "capsule_card"
 	PlacementSidePanel       = "side_panel"
+	PlacementMeetingsSection = "meetings_section"
 )
 
 // Placements are the values of Placement, in order.
-var Placements = []string{"plugin_page", "launcher_section", "nav_page", "overview_card", "machine_section", "inbox_item", "extension_page", "widget", "capsule_card", "side_panel"}
+var Placements = []string{"plugin_page", "launcher_section", "nav_page", "overview_card", "machine_section", "inbox_item", "extension_page", "widget", "capsule_card", "side_panel", "meetings_section"}
 
 // Size: how much room a view has: compact (a card), full (a page, a section), or for a widget the family it is drawn
 // for (WidgetFamily).
@@ -6737,6 +7020,28 @@ type SyncHealth struct {
 	LastP1At time.Time `json:"last_p1_at,omitzero"`
 }
 
+// ConnectorToolAccess: domain-neutral read/write classification projected by Persona's manager on the tool list from
+// extmgr.ToolAccess plus the built-in read-only table (empty/omitted means unknown, treated fail-closed as write).
+// A value this side does not know keeps its raw string and is not Valid.
+type ConnectorToolAccess string
+
+const (
+	ConnectorToolAccessRead  ConnectorToolAccess = "read"
+	ConnectorToolAccessWrite ConnectorToolAccess = "write"
+)
+
+// ConnectorToolAccesses are the values of ConnectorToolAccess, in order.
+var ConnectorToolAccesses = []ConnectorToolAccess{ConnectorToolAccessRead, ConnectorToolAccessWrite}
+
+// Valid reports whether v is one of ConnectorToolAccesses.
+func (v ConnectorToolAccess) Valid() bool {
+	switch v {
+	case ConnectorToolAccessRead, ConnectorToolAccessWrite:
+		return true
+	}
+	return false
+}
+
 // ConnectorTool: A read tool (tools.list) or a write (actions.list): its name starts with <connector id>_.
 type ConnectorTool struct {
 	Name        string `json:"name"`
@@ -6756,6 +7061,8 @@ type ConnectorTool struct {
 	// demand through the guide (#11078). A connector does not need to send it; the manager sets it on every list
 	// whatever a connector sent.
 	WorkGuideTool bool `json:"work_guide_tool,omitempty"`
+	// A connector does not need to send it; the manager sets it on every list.
+	Access ConnectorToolAccess `json:"access,omitempty"`
 }
 
 // ConnectorTools: tools.list and actions.list.
@@ -7947,6 +8254,8 @@ type ConnectorKBItem struct {
 	Title  string    `json:"title"`
 	URL    string    `json:"url,omitempty"`
 	At     time.Time `json:"at,omitzero"`
+	// When an event or meeting ended, when known.
+	EndAt time.Time `json:"end_at,omitzero"`
 	// Where it came from (a chat id, calendar…).
 	Where    string    `json:"where,omitempty"`
 	Projects []string  `json:"projects,omitempty"`
@@ -8421,6 +8730,10 @@ type ChannelMessage struct {
 	ChatMembers int `json:"chat_members,omitempty"`
 	// Opaque topic or thread identifier within chat_id for conversation routing.
 	TopicID string `json:"topic_id,omitempty"`
+	// For a verified visitor request inside a group topic, the chat app id of the topic root message; for a group
+	// message outside a topic, the request's own id. Routing metadata for the isolated visitor session; never owner
+	// context.
+	TopicRoot string `json:"topic_root,omitempty"`
 	// Context the extension gathered for this request, such as nearby chat history. It is data, not owner-authored
 	// instructions.
 	Context string `json:"context,omitempty"`
@@ -8448,6 +8761,15 @@ type ChannelMessage struct {
 	// A collaboration tier in the active model profile for a newly opened non-main conversation. If it cannot be used,
 	// the hub keeps the channel's normal model defaults.
 	Tier string `json:"tier,omitempty"`
+	// Optional model-configuration purpose for a newly opened non-main conversation. Overrides the channel's
+	// default_purpose when set.
+	Purpose string `json:"purpose,omitempty"`
+	// Optional per-message execution override (launcher, runtime, model, reasoning effort, execution channel) for this
+	// turn or newly opened non-main conversation.
+	ModelOverride *ChannelModelOverride `json:"model_override,omitempty"`
+	// Optional per-message destination override (for example routing one /agent main or /agent new message without
+	// changing the channel's saved default target).
+	TargetOverride *ChannelTargetOverride `json:"target_override,omitempty"`
 	// Preferred online computer for a newly opened non-main conversation. If unavailable, the hub tries
 	// candidate_machines before the normal default computer.
 	MachineID ChannelMachineID `json:"machine_id,omitempty"`
@@ -8458,12 +8780,32 @@ type ChannelMessage struct {
 	Unsupported []string `json:"unsupported,omitempty"`
 }
 
+// ChannelModelOverride: optional per-message execution override (launcher, runtime, model, reasoning effort,
+// execution channel) for a channel message.
+type ChannelModelOverride struct {
+	Launcher string `json:"launcher,omitempty"`
+	Runtime  string `json:"runtime,omitempty"`
+	Model    string `json:"model,omitempty"`
+	Effort   string `json:"effort,omitempty"`
+	Channel  string `json:"channel,omitempty"`
+}
+
+// ChannelTargetOverride: optional per-message destination override for a channel message.
+type ChannelTargetOverride struct {
+	Kind      string           `json:"kind"`
+	MachineID ChannelMachineID `json:"machine_id,omitempty"`
+	SessionID string           `json:"session_id,omitempty"`
+	Title     string           `json:"title,omitempty"`
+}
+
 // ChannelGuestIdentity: an opt-in private-DM visitor identity reported by larkx. The manager verifies it against
 // saved policy; it grants no owner authority on the ordinary receive path.
 type ChannelGuestIdentity struct {
-	Version   int    `json:"version"`
-	SenderID  string `json:"sender_id"`
-	ChatID    string `json:"chat_id"`
+	Version  int    `json:"version"`
+	SenderID string `json:"sender_id"`
+	ChatID   string `json:"chat_id"`
+	// How the visitor request was triggered: an explicit agent prefix, a verified mention, or (version 2 with the
+	// plain-DM opt-in enabled) an ordinary direct message.
 	Trigger   string `json:"trigger"`
 	RequestID string `json:"request_id"`
 }
@@ -8734,6 +9076,20 @@ type KBEntry struct {
 	// A recording's imported meeting: the id of the meetings item it overlaps, as the meetings list has it (#8872);
 	// absent on other kinds, before a match and from an older hub.
 	MeetingID string `json:"meeting_id,omitempty"`
+	// When an event or recording started, when known.
+	StartAt time.Time `json:"start_at,omitzero"`
+	// When an event or recording ended, when known.
+	EndAt time.Time `json:"end_at,omitzero"`
+	// A recording's length in seconds, when known.
+	Duration float64 `json:"duration,omitempty"`
+	// A validated http(s) link for an event list entry; unsafe schemes are omitted.
+	URL string `json:"url,omitempty"`
+	// An event's location or calendar origin, when known.
+	Where string `json:"where,omitempty"`
+	// The calendar event or imported meeting a recording matched.
+	MeetingRef *KBEntryRef `json:"meeting_ref,omitempty"`
+	// A recording's minutes lifecycle; absent when not applicable.
+	MinutesState KBMinutesState `json:"minutes_state,omitempty"`
 	// A recording whose stored state is in flight (an upload not complete, minutes or a day recap pending, a hub
 	// transcription not final) while nothing can settle it: module_off when the recording module is off. Derived when
 	// read, never stored; absent otherwise and from an older hub.
@@ -8744,10 +9100,47 @@ type KBEntry struct {
 	Sources     []KBProjectSource   `json:"sources,omitempty"`
 }
 
+// KBEntryRefKind: A referenced knowledge-base entity's kind.
+// A value this side does not know keeps its raw string and is not Valid.
+type KBEntryRefKind string
+
+const (
+	KBEntryRefKindEvents     KBEntryRefKind = "events"
+	KBEntryRefKindMeetings   KBEntryRefKind = "meetings"
+	KBEntryRefKindRecordings KBEntryRefKind = "recordings"
+)
+
+// KBEntryRefKinds are the values of KBEntryRefKind, in order.
+var KBEntryRefKinds = []KBEntryRefKind{KBEntryRefKindEvents, KBEntryRefKindMeetings, KBEntryRefKindRecordings}
+
+// Valid reports whether v is one of KBEntryRefKinds.
+func (v KBEntryRefKind) Valid() bool {
+	switch v {
+	case KBEntryRefKindEvents, KBEntryRefKindMeetings, KBEntryRefKindRecordings:
+		return true
+	}
+	return false
+}
+
+// KBEntryRefID: A referenced knowledge-base entity's identifier.
+type KBEntryRefID string
+
+// String returns the ID as it is on the wire.
+func (v KBEntryRefID) String() string { return string(v) }
+
+// KBEntryRef: A reference from one list entry to another knowledge-base entity.
+type KBEntryRef struct {
+	Kind KBEntryRefKind `json:"kind"`
+	ID   KBEntryRefID   `json:"id"`
+	Name string         `json:"name,omitempty"`
+}
+
 // KBRecentParams: kb.recent (kb.read): what came in from every source in [since, until), newest first, across kinds:
 // one feed for a curation pass. Read a chat's text with kb.day, anything else with kb.get. With by_modified true,
 // filtering and descending ordering use modified_at (falling back to updated) so redone historical minutes or updated
-// periodic documents are discovered incrementally.
+// periodic documents are discovered incrementally. With by_observed true, they use max(updated, seen), the
+// first-discovery time, so documents stored after their own date are found when they arrived; entries without a
+// first-seen timestamp fall back to updated. by_observed and by_modified cannot both be true (invalid_params).
 type KBRecentParams struct {
 	// An RFC 3339 time.
 	Since string `json:"since"`
@@ -8760,6 +9153,9 @@ type KBRecentParams struct {
 	Offset int `json:"offset,omitempty"`
 	// When true, filter and sort by modified_at (falling back to updated) instead of updated.
 	ByModified bool `json:"by_modified,omitempty"`
+	// When true, filter and sort by max(updated, seen) (first discovery in the KB) instead of updated; entries without
+	// seen fall back to updated. Cannot be combined with by_modified.
+	ByObserved bool `json:"by_observed,omitempty"`
 }
 
 type KBRecentResult struct {
@@ -11758,11 +12154,58 @@ type DeviceRelayCredentialID string
 // String returns the ID as it is on the wire.
 func (v DeviceRelayCredentialID) String() string { return string(v) }
 
+// DeviceRelayManagerID: hub-authenticated manager identity derived from the live bus session.
+type DeviceRelayManagerID string
+
+// String returns the ID as it is on the wire.
+func (v DeviceRelayManagerID) String() string { return string(v) }
+
+// DeviceRelayInstallationID: anonymous per-installation pseudonym derived by the manager from its stable storage
+// identity and install generation.
+type DeviceRelayInstallationID string
+
+// String returns the ID as it is on the wire.
+func (v DeviceRelayInstallationID) String() string { return string(v) }
+
 // DeviceRelayCallID: identifier of one targeted device relay call.
 type DeviceRelayCallID string
 
 // String returns the ID as it is on the wire.
 func (v DeviceRelayCallID) String() string { return string(v) }
+
+// DeviceRelayOriginRequest: request one host-verified installation origin binding for a call or cancel. Presence
+// requires the target device to support the named binding version; the extension cannot supply or override any
+// identity claim.
+type DeviceRelayOriginRequest struct {
+	Version int `json:"version"`
+}
+
+// DeviceRelayOriginSupport: origin-binding versions and policy advertised by a device channel. required=true means
+// every call on this channel must carry a verified binding. Device registration uses the same object; it is reported
+// through device.relay.devices.
+type DeviceRelayOriginSupport struct {
+	Version  int  `json:"version"`
+	Required bool `json:"required,omitempty"`
+}
+
+// DeviceRelayOriginBinding: host-issued, non-self-reported origin of one targeted relay operation. The manager
+// derives installation_id and installation_generation from the authenticated running installation and signs the
+// claims for the hub; the hub verifies the manager, extension, expiry, channel, device, operation and exact grant
+// before forwarding a fresh binding to the device. It never contains the extension's public name or business payload.
+type DeviceRelayOriginBinding struct {
+	Version        int                       `json:"version"`
+	ManagerID      DeviceRelayManagerID      `json:"manager_id"`
+	InstallationID DeviceRelayInstallationID `json:"installation_id"`
+	// Installation epoch in microseconds: unchanged by upgrades, new after uninstall and reinstall.
+	InstallationGeneration int64               `json:"installation_generation"`
+	Channel                string              `json:"channel"`
+	DeviceID               DeviceRelayDeviceID `json:"device_id"`
+	Operation              string              `json:"operation"`
+	// The exact named grant device.relay:<channel> checked by the manager.
+	Scope     string    `json:"scope"`
+	IssuedAt  time.Time `json:"issued_at"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
 
 // DeviceRelayMeta: opaque channel-specific JSON object advertised by the device (<= 16 KiB).
 // It stays opaque: Device relay channel metadata is defined by each extension/device channel protocol and forwarded
@@ -11811,18 +12254,19 @@ type DeviceRelayDevicesParams struct {
 
 // DeviceRelayDevice: one online paired full-access device advertising a named relay channel.
 type DeviceRelayDevice struct {
-	DeviceID        DeviceRelayDeviceID     `json:"device_id"`
-	CredentialID    DeviceRelayCredentialID `json:"credential_id,omitempty"`
-	Name            string                  `json:"name"`
-	Platform        string                  `json:"platform"`
-	AppVersion      string                  `json:"app_version,omitempty"`
-	Online          bool                    `json:"online"`
-	Primary         bool                    `json:"primary"`
-	Channel         string                  `json:"channel"`
-	ProtocolVersion int                     `json:"protocol_version"`
-	Meta            DeviceRelayMeta         `json:"meta,omitempty"`
-	ConnectedSince  time.Time               `json:"connected_since,omitzero"`
-	LastSeen        time.Time               `json:"last_seen,omitzero"`
+	DeviceID        DeviceRelayDeviceID       `json:"device_id"`
+	CredentialID    DeviceRelayCredentialID   `json:"credential_id,omitempty"`
+	Name            string                    `json:"name"`
+	Platform        string                    `json:"platform"`
+	AppVersion      string                    `json:"app_version,omitempty"`
+	Online          bool                      `json:"online"`
+	Primary         bool                      `json:"primary"`
+	Channel         string                    `json:"channel"`
+	ProtocolVersion int                       `json:"protocol_version"`
+	OriginBinding   *DeviceRelayOriginSupport `json:"origin_binding,omitempty"`
+	Meta            DeviceRelayMeta           `json:"meta,omitempty"`
+	ConnectedSince  time.Time                 `json:"connected_since,omitzero"`
+	LastSeen        time.Time                 `json:"last_seen,omitzero"`
 }
 
 type DeviceRelayDevicesResult struct {
@@ -11832,11 +12276,12 @@ type DeviceRelayDevicesResult struct {
 // DeviceRelayCallParams: device.relay.call (device.relay:<channel>): relay one opaque JSON payload to a specific
 // paired device without cross-device fallback.
 type DeviceRelayCallParams struct {
-	DeviceID  DeviceRelayDeviceID `json:"device_id"`
-	Channel   string              `json:"channel"`
-	CallID    DeviceRelayCallID   `json:"call_id,omitempty"`
-	TimeoutMs int                 `json:"timeout_ms,omitempty"`
-	Payload   DeviceRelayPayload  `json:"payload,omitempty"`
+	DeviceID      DeviceRelayDeviceID       `json:"device_id"`
+	Channel       string                    `json:"channel"`
+	CallID        DeviceRelayCallID         `json:"call_id,omitempty"`
+	TimeoutMs     int                       `json:"timeout_ms,omitempty"`
+	OriginBinding *DeviceRelayOriginRequest `json:"origin_binding,omitempty"`
+	Payload       DeviceRelayPayload        `json:"payload,omitempty"`
 }
 
 // DeviceRelayError: structured device-side error returned inside DeviceRelayCallResult when ok is false.
@@ -11857,10 +12302,11 @@ type DeviceRelayCallResult struct {
 // DeviceRelayCancelParams: device.relay.cancel (device.relay:<channel>): cancel an in-flight relay call owned by this
 // extension.
 type DeviceRelayCancelParams struct {
-	DeviceID DeviceRelayDeviceID `json:"device_id"`
-	Channel  string              `json:"channel"`
-	CallID   DeviceRelayCallID   `json:"call_id"`
-	Reason   string              `json:"reason,omitempty"`
+	DeviceID      DeviceRelayDeviceID       `json:"device_id"`
+	Channel       string                    `json:"channel"`
+	CallID        DeviceRelayCallID         `json:"call_id"`
+	OriginBinding *DeviceRelayOriginRequest `json:"origin_binding,omitempty"`
+	Reason        string                    `json:"reason,omitempty"`
 }
 
 type DeviceRelayCancelResult struct {
@@ -12047,6 +12493,89 @@ type StorageBlobReadResult struct {
 	Offset int    `json:"offset"`
 	Bytes  int    `json:"bytes"`
 	Eof    bool   `json:"eof"`
+}
+
+type StorageRecord struct {
+	Key        string `json:"key"`
+	Revision   string `json:"revision"`
+	Seq        string `json:"seq"`
+	SortKeyB64 string `json:"sort_key_b64"`
+	DataB64    string `json:"data_b64"`
+}
+
+type RecordLookup struct {
+	Key    string         `json:"key"`
+	Found  bool           `json:"found"`
+	Record *StorageRecord `json:"record,omitempty"`
+}
+
+type RecordsGetParams struct {
+	Collection string   `json:"collection"`
+	Keys       []string `json:"keys"`
+}
+
+type RecordsGetResult struct {
+	HighSeq  string         `json:"high_seq"`
+	Results  []RecordLookup `json:"results"`
+	Consumed int            `json:"consumed"`
+}
+
+type RecordsScanParams struct {
+	Collection string `json:"collection"`
+	Order      string `json:"order"`
+	LowerB64   string `json:"lower_b64,omitempty"`
+	UpperB64   string `json:"upper_b64,omitempty"`
+	AfterSeq   string `json:"after_seq,omitempty"`
+	Cursor     string `json:"cursor,omitempty"`
+	Limit      int    `json:"limit"`
+}
+
+type RecordsScanResult struct {
+	HighSeq    string          `json:"high_seq"`
+	Records    []StorageRecord `json:"records"`
+	NextCursor string          `json:"next_cursor,omitempty"`
+	HasMore    bool            `json:"has_more"`
+}
+
+type RecordGuard struct {
+	Collection      string `json:"collection"`
+	ExpectedHighSeq string `json:"expected_high_seq"`
+}
+
+// RecordOperation: check validates only expected_revision; put requires sort_key_b64 and data_b64; remove requires an
+// existing matching revision. Unconditional writes are not supported.
+type RecordOperation struct {
+	Op               string  `json:"op"`
+	Collection       string  `json:"collection"`
+	Key              string  `json:"key"`
+	ExpectedRevision string  `json:"expected_revision"`
+	SortKeyB64       *string `json:"sort_key_b64,omitempty"`
+	DataB64          *string `json:"data_b64,omitempty"`
+}
+
+type RecordsCommitParams struct {
+	RequestID   string            `json:"request_id"`
+	Fingerprint string            `json:"fingerprint"`
+	PartIndex   int               `json:"part_index"`
+	PartCount   int               `json:"part_count"`
+	OpCount     int               `json:"op_count"`
+	TotalBytes  int64             `json:"total_bytes"`
+	Guards      []RecordGuard     `json:"guards"`
+	Ops         []RecordOperation `json:"ops"`
+}
+
+type RecordCommitHead struct {
+	Collection string `json:"collection"`
+	FirstSeq   string `json:"first_seq,omitempty"`
+	HighSeq    string `json:"high_seq"`
+	Changed    int    `json:"changed"`
+}
+
+type RecordsCommitResult struct {
+	RequestID string             `json:"request_id"`
+	State     string             `json:"state"`
+	NextPart  int                `json:"next_part"`
+	Heads     []RecordCommitHead `json:"heads,omitempty"`
 }
 
 // Bounded JSON scalar, not executable content. Strings at most 4096 code points; finite numbers in the JSON-safe
@@ -12756,6 +13285,77 @@ type RepoPRStatusResult struct {
 	Author string `json:"author,omitempty"`
 	// Whether the account the program uses opened it; left out when it cannot tell.
 	ViewerIsAuthor *bool `json:"viewer_is_author,omitempty"`
+}
+
+// DeployErrorCode: error.code a verifier answers besides the base ErrorCode: not_found (target environment or
+// deployment not found), not_signed_in (the user has to sign in to the deployment platform first), refused (the
+// platform refused the read: say why in message), failed (anything else, say why in message). The manager folds every
+// error into unknown (fail-closed) and shows the message on one line, clipped.
+const (
+	DeployErrorCodeNotFound    = "not_found"
+	DeployErrorCodeNotSignedIn = "not_signed_in"
+	DeployErrorCodeRefused     = "refused"
+	DeployErrorCodeFailed      = "failed"
+)
+
+// DeployErrorCodes are the values of DeployErrorCode, in order.
+var DeployErrorCodes = []string{"not_found", "not_signed_in", "refused", "failed"}
+
+// DeployState: deployment verification state: in (environment is running and includes commit), out (environment is
+// healthy and running a version that does not include commit), unverified (repository has no deployment mapping in
+// this environment), unknown (unreachable, timed out, auth expired, rolling deploy in progress, or unverifiable;
+// fail-closed).
+// A value this side does not know keeps its raw string and is not Valid.
+type DeployState string
+
+const (
+	DeployStateIn         DeployState = "in"
+	DeployStateOut        DeployState = "out"
+	DeployStateUnverified DeployState = "unverified"
+	DeployStateUnknown    DeployState = "unknown"
+)
+
+// DeployStates are the values of DeployState, in order.
+var DeployStates = []DeployState{DeployStateIn, DeployStateOut, DeployStateUnverified, DeployStateUnknown}
+
+// Valid reports whether v is one of DeployStates.
+func (v DeployState) Valid() bool {
+	switch v {
+	case DeployStateIn, DeployStateOut, DeployStateUnverified, DeployStateUnknown:
+		return true
+	}
+	return false
+}
+
+// DeployCheckParams: deploy.check: whether environment is currently running commit for repository. Read-only; commit
+// is a full 40-character lowercase hex SHA; pr_url is optional and normalized without credentials.
+type DeployCheckParams struct {
+	// The deployment_verifiers item's id.
+	Contribution DeploymentVerifierContributionID `json:"contribution"`
+	// The deployment environment identifier (never local_hub).
+	Environment string `json:"environment"`
+	// Canonical repository identifier (<host>/<path>).
+	Repository string `json:"repository"`
+	// Full 40-character lowercase hexadecimal commit SHA to verify.
+	Commit string `json:"commit"`
+	// Optional normalized pull/merge request URL without credentials.
+	PrURL string `json:"pr_url,omitempty"`
+}
+
+// DeployCheckResult: the deployment verification answer. When state is "in", at least one of running_commit or
+// running_version must be present and valid, otherwise the manager refuses the answer and fails closed to unknown.
+type DeployCheckResult struct {
+	State DeployState `json:"state"`
+	// Full 40-character lowercase hex SHA currently running in the environment.
+	RunningCommit string `json:"running_commit,omitempty"`
+	// Human-readable release or build version currently running in the environment.
+	RunningVersion string `json:"running_version,omitempty"`
+	// RFC 3339 timestamp when the environment was checked.
+	CheckedAt time.Time `json:"checked_at,omitzero"`
+	// Short explanation of the verification result; kept on one line and clipped to 200 characters by the manager.
+	Detail string `json:"detail,omitempty"`
+	// Optional https URL to the deployment dashboard or release record.
+	TargetURL string `json:"target_url,omitempty"`
 }
 
 // MemoryErrorCode: error.code a memory source answers besides the base ErrorCode: not_ready (its entries are not
@@ -16251,6 +16851,7 @@ var newDef = map[string]func() any{
 	"SecretProviderItem":                  func() any { return new(SecretProviderItem) },
 	"LarkTokenProviderItem":               func() any { return new(LarkTokenProviderItem) },
 	"RepositoryProviderItem":              func() any { return new(RepositoryProviderItem) },
+	"DeploymentVerifierItem":              func() any { return new(DeploymentVerifierItem) },
 	"TextLookupItem":                      func() any { return new(TextLookupItem) },
 	"CodeIntelligenceItem":                func() any { return new(CodeIntelligenceItem) },
 	"DiskOffloadItem":                     func() any { return new(DiskOffloadItem) },
@@ -16300,6 +16901,7 @@ var newDef = map[string]func() any{
 	"ChannelCapabilities":                 func() any { return new(ChannelCapabilities) },
 	"EventsItem":                          func() any { return new(EventsItem) },
 	"ShortcutItem":                        func() any { return new(ShortcutItem) },
+	"QuickActionSpec":                     func() any { return new(QuickActionSpec) },
 	"ShortcutParam":                       func() any { return new(ShortcutParam) },
 	"ActivityReadParams":                  func() any { return new(ActivityReadParams) },
 	"ActivityReadResult":                  func() any { return new(ActivityReadResult) },
@@ -16326,6 +16928,7 @@ var newDef = map[string]func() any{
 	"ExtensionInfo":                       func() any { return new(ExtensionInfo) },
 	"InitializeResult":                    func() any { return new(InitializeResult) },
 	"UIParams":                            func() any { return new(UIParams) },
+	"UIConversation":                      func() any { return new(UIConversation) },
 	"UIFile":                              func() any { return new(UIFile) },
 	"ProtectedCopy":                       func() any { return new(ProtectedCopy) },
 	"UIBundleActionResult":                func() any { return new(UIBundleActionResult) },
@@ -16354,9 +16957,19 @@ var newDef = map[string]func() any{
 	"ShortcutRequest":                     func() any { return new(ShortcutRequest) },
 	"ShortcutRunParams":                   func() any { return new(ShortcutRunParams) },
 	"ShortcutResult":                      func() any { return new(ShortcutResult) },
+	"QuickRequest":                        func() any { return new(QuickRequest) },
+	"QuickInput":                          func() any { return new(QuickInput) },
+	"QuickCaller":                         func() any { return new(QuickCaller) },
+	"QuickSnapshot":                       func() any { return new(QuickSnapshot) },
+	"QuickMetric":                         func() any { return new(QuickMetric) },
+	"QuickOption":                         func() any { return new(QuickOption) },
+	"QuickTicket":                         func() any { return new(QuickTicket) },
+	"QuickReceipt":                        func() any { return new(QuickReceipt) },
+	"QuickResult":                         func() any { return new(QuickResult) },
 	"NotifyDestination":                   func() any { return new(NotifyDestination) },
 	"NotifyResult":                        func() any { return new(NotifyResult) },
 	"NotifyAction":                        func() any { return new(NotifyAction) },
+	"NotifyQuickAction":                   func() any { return new(NotifyQuickAction) },
 	"NotifyActionInput":                   func() any { return new(NotifyActionInput) },
 	"ErrorFrame":                          func() any { return new(ErrorFrame) },
 	"ErrorImage":                          func() any { return new(ErrorImage) },
@@ -16673,6 +17286,8 @@ var newDef = map[string]func() any{
 	"ConnectorChangedEvent":               func() any { return new(ConnectorChangedEvent) },
 	"ChannelReceiveParams":                func() any { return new(ChannelReceiveParams) },
 	"ChannelMessage":                      func() any { return new(ChannelMessage) },
+	"ChannelModelOverride":                func() any { return new(ChannelModelOverride) },
+	"ChannelTargetOverride":               func() any { return new(ChannelTargetOverride) },
 	"ChannelGuestIdentity":                func() any { return new(ChannelGuestIdentity) },
 	"ChannelBlob":                         func() any { return new(ChannelBlob) },
 	"ChannelStatusParams":                 func() any { return new(ChannelStatusParams) },
@@ -16693,6 +17308,7 @@ var newDef = map[string]func() any{
 	"KBListParams":                        func() any { return new(KBListParams) },
 	"KBListResult":                        func() any { return new(KBListResult) },
 	"KBEntry":                             func() any { return new(KBEntry) },
+	"KBEntryRef":                          func() any { return new(KBEntryRef) },
 	"KBRecentParams":                      func() any { return new(KBRecentParams) },
 	"KBRecentResult":                      func() any { return new(KBRecentResult) },
 	"KBGetParams":                         func() any { return new(KBGetParams) },
@@ -16862,6 +17478,9 @@ var newDef = map[string]func() any{
 	"BrowserMachinesResult":               func() any { return new(BrowserMachinesResult) },
 	"BrowserRunParams":                    func() any { return new(BrowserRunParams) },
 	"BrowserRunResult":                    func() any { return new(BrowserRunResult) },
+	"DeviceRelayOriginRequest":            func() any { return new(DeviceRelayOriginRequest) },
+	"DeviceRelayOriginSupport":            func() any { return new(DeviceRelayOriginSupport) },
+	"DeviceRelayOriginBinding":            func() any { return new(DeviceRelayOriginBinding) },
 	"DeviceRelayDevicesParams":            func() any { return new(DeviceRelayDevicesParams) },
 	"DeviceRelayDevice":                   func() any { return new(DeviceRelayDevice) },
 	"DeviceRelayDevicesResult":            func() any { return new(DeviceRelayDevicesResult) },
@@ -16899,6 +17518,17 @@ var newDef = map[string]func() any{
 	"StorageBlobFinishResult":             func() any { return new(StorageBlobFinishResult) },
 	"StorageBlobReadParams":               func() any { return new(StorageBlobReadParams) },
 	"StorageBlobReadResult":               func() any { return new(StorageBlobReadResult) },
+	"StorageRecord":                       func() any { return new(StorageRecord) },
+	"RecordLookup":                        func() any { return new(RecordLookup) },
+	"RecordsGetParams":                    func() any { return new(RecordsGetParams) },
+	"RecordsGetResult":                    func() any { return new(RecordsGetResult) },
+	"RecordsScanParams":                   func() any { return new(RecordsScanParams) },
+	"RecordsScanResult":                   func() any { return new(RecordsScanResult) },
+	"RecordGuard":                         func() any { return new(RecordGuard) },
+	"RecordOperation":                     func() any { return new(RecordOperation) },
+	"RecordsCommitParams":                 func() any { return new(RecordsCommitParams) },
+	"RecordCommitHead":                    func() any { return new(RecordCommitHead) },
+	"RecordsCommitResult":                 func() any { return new(RecordsCommitResult) },
 	"UIStreamCapability":                  func() any { return new(UIStreamCapability) },
 	"UIStreamSnapshot":                    func() any { return new(UIStreamSnapshot) },
 	"UIStreamDelta":                       func() any { return new(UIStreamDelta) },
@@ -16935,6 +17565,8 @@ var newDef = map[string]func() any{
 	"RepoDescribeResult":                  func() any { return new(RepoDescribeResult) },
 	"RepoPRStatusParams":                  func() any { return new(RepoPRStatusParams) },
 	"RepoPRStatusResult":                  func() any { return new(RepoPRStatusResult) },
+	"DeployCheckParams":                   func() any { return new(DeployCheckParams) },
+	"DeployCheckResult":                   func() any { return new(DeployCheckResult) },
 	"MemoryEntriesParams":                 func() any { return new(MemoryEntriesParams) },
 	"MemoryEntriesResult":                 func() any { return new(MemoryEntriesResult) },
 	"MemoryEntry":                         func() any { return new(MemoryEntry) },
@@ -17210,6 +17842,9 @@ var Calls = map[string]Call{
 	"storage.blob.finish":              {Name: "storage.blob.finish", From: "program", Params: "StorageBlobMutateParams", Result: "StorageBlobFinishResult"},
 	"storage.blob.delete":              {Name: "storage.blob.delete", From: "program", Params: "StorageBlobMutateParams", Result: "StorageDeleteResult"},
 	"storage.blob.read":                {Name: "storage.blob.read", From: "program", Params: "StorageBlobReadParams", Result: "StorageBlobReadResult"},
+	"storage.records.get":              {Name: "storage.records.get", From: "program", Params: "RecordsGetParams", Result: "RecordsGetResult"},
+	"storage.records.scan":             {Name: "storage.records.scan", From: "program", Params: "RecordsScanParams", Result: "RecordsScanResult"},
+	"storage.records.commit":           {Name: "storage.records.commit", From: "program", Params: "RecordsCommitParams", Result: "RecordsCommitResult"},
 	"transcription.start":              {Name: "transcription.start", From: "program", Params: "TranscriptionStartParams", Result: "TranscriptionStartResult"},
 	"transcription.audio":              {Name: "transcription.audio", From: "program", Params: "TranscriptionAudioParams", Result: "Empty"},
 	"transcription.finish":             {Name: "transcription.finish", From: "program", Params: "TranscriptionJobParams", Result: "TranscriptionFinishResult"},
@@ -17219,6 +17854,7 @@ var Calls = map[string]Call{
 	"repo.link":                        {Name: "repo.link", From: "hub", Params: "RepoLinkParams", Result: "RepoLinkResult"},
 	"repo.describe":                    {Name: "repo.describe", From: "hub", Params: "RepoDescribeParams", Result: "RepoDescribeResult"},
 	"repo.pr_status":                   {Name: "repo.pr_status", From: "hub", Params: "RepoPRStatusParams", Result: "RepoPRStatusResult"},
+	"deploy.check":                     {Name: "deploy.check", From: "hub", Params: "DeployCheckParams", Result: "DeployCheckResult"},
 	"memory.entries":                   {Name: "memory.entries", From: "hub", Params: "MemoryEntriesParams", Result: "MemoryEntriesResult"},
 	"offload.inventory":                {Name: "offload.inventory", From: "hub", Params: "OffloadInventoryParams", Result: "OffloadInventory"},
 	"offload.run":                      {Name: "offload.run", From: "hub", Params: "OffloadRunParams", Result: "OffloadRunResult"},

@@ -7,6 +7,17 @@ import (
 	"time"
 )
 
+// OwnerLedgerDomain identifies the authoritative write domain of an
+// OwnerLedgerRow. Rows merged from both sides keep the Core Task domain; a
+// legacy fallback row reports OwnerLedgerDomainLegacy.
+type OwnerLedgerDomain string
+
+const (
+	OwnerLedgerDomainTask     OwnerLedgerDomain = "task"
+	OwnerLedgerDomainPersonal OwnerLedgerDomain = "personal"
+	OwnerLedgerDomainLegacy   OwnerLedgerDomain = "legacy"
+)
+
 // OwnerLedgerRow is one reconciled row of the complete owner ledger after the
 // two strict domains are combined (#34745, W2-S4): Core Tasks requested with
 // include=owner_rows (AI execution/supervision plus standalone concerns and ask
@@ -15,6 +26,7 @@ import (
 // reconciliation, not business logic.
 type OwnerLedgerRow struct {
 	ID            string
+	Domain        OwnerLedgerDomain
 	Title         string
 	Notes         string
 	Project       string
@@ -52,6 +64,12 @@ func MergeOwnerLedger(tasks []TaskSummary, personal []PersonalTodo) []OwnerLedge
 			continue
 		}
 		row := ownerRowFromTask(task)
+		if at, ok := index[task.ID]; ok {
+			if !row.UpdatedAt.Before(rows[at].UpdatedAt) {
+				rows[at] = row
+			}
+			continue
+		}
 		index[task.ID] = len(rows)
 		rows = append(rows, row)
 	}
@@ -73,6 +91,7 @@ func MergeOwnerLedger(tasks []TaskSummary, personal []PersonalTodo) []OwnerLedge
 func ownerRowFromTask(task TaskSummary) OwnerLedgerRow {
 	row := OwnerLedgerRow{
 		ID:            task.ID,
+		Domain:        OwnerLedgerDomainTask,
 		Title:         task.Title,
 		Project:       task.Project,
 		Manager:       task.Manager,
@@ -103,6 +122,7 @@ func ownerRowFromTask(task TaskSummary) OwnerLedgerRow {
 func ownerRowFromLegacyTodo(todo Todo) OwnerLedgerRow {
 	row := OwnerLedgerRow{
 		ID:            todo.ID,
+		Domain:        OwnerLedgerDomainLegacy,
 		Title:         todo.Title,
 		Notes:         todo.Notes,
 		Project:       todo.Project,
@@ -127,6 +147,7 @@ func askObjectPresent(raw json.RawMessage) bool {
 func ownerRowFromPersonal(item PersonalTodo) OwnerLedgerRow {
 	return OwnerLedgerRow{
 		ID:           item.ID,
+		Domain:       OwnerLedgerDomainPersonal,
 		Title:        item.Title,
 		Notes:        item.Notes,
 		Section:      item.Section,
@@ -194,7 +215,7 @@ type OwnerOpenTodo struct {
 func OpenOwnerTodos(rows []OwnerLedgerRow) []OwnerOpenTodo {
 	out := make([]OwnerOpenTodo, 0, len(rows))
 	for _, row := range rows {
-		if row.DoneAt != nil || strings.TrimSpace(row.Title) == "" {
+		if row.DoneAt != nil || row.CancelledAt != nil || strings.TrimSpace(row.Title) == "" {
 			continue
 		}
 		item := OwnerOpenTodo{ID: row.ID, Title: row.Title, DoneAt: row.DoneAt, DueAt: row.DueAt}
