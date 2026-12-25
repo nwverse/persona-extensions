@@ -34,7 +34,6 @@ func TestPreviewRejectsArbitraryUnindexedPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Empty catalog: passing a raw path directly as artifact ID must be refused.
 	emptyCatalog := map[string]Artifact{}
 	res, err := ReadArtifactPreview(emptyCatalog, docPath, dir)
 	if !errors.Is(err, errNotIndexed) || res.Kind != PreviewBlocked {
@@ -52,6 +51,115 @@ func TestPreviewRejectsArbitraryUnindexedPaths(t *testing.T) {
 	}
 }
 
+func TestPreviewAllowsPersonaAndProjectScratchButBlocksEscapesAndNestedHidden(t *testing.T) {
+	// Set up symlinked home alias: <tmp>/home/alex -> <tmp>/data00/home/alex
+	tmp := t.TempDir()
+	realHome := filepath.Join(tmp, "data00", "home", "alex")
+	linkParent := filepath.Join(tmp, "home")
+	linkHome := filepath.Join(linkParent, "alex")
+
+	assistantDir := filepath.Join(realHome, ".persona", "assistant")
+	assistantScratch := filepath.Join(assistantDir, ".scratch", "report")
+	personaScratch := filepath.Join(realHome, ".persona", "scratch")
+	projectScratch := filepath.Join(realHome, "projects", "trip", ".scratch")
+	nestedHidden := filepath.Join(assistantScratch, ".hidden")
+	otherPersonaData := filepath.Join(realHome, ".persona", "data")
+
+	for _, d := range []string{assistantScratch, personaScratch, projectScratch, nestedHidden, otherPersonaData, linkParent} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(realHome, linkHome); err != nil {
+		t.Fatal(err)
+	}
+
+	// Legitimate files in allowed Persona & project scratch locations.
+	fAssistant := filepath.Join(linkHome, ".persona", "assistant", "summary.md")
+	fAssistantScratch := filepath.Join(linkHome, ".persona", "assistant", ".scratch", "report", "brief.md")
+	fPersonaScratch := filepath.Join(realHome, ".persona", "scratch", "budget.csv")
+	fProjectScratch := filepath.Join(linkHome, "projects", "trip", ".scratch", "chart.png")
+
+	if err := os.WriteFile(fAssistant, []byte("# Assistant Summary"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fAssistantScratch, []byte("# Scratch Brief"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fPersonaScratch, []byte("Item,Cost\nTrain,200\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fProjectScratch, makeSamplePNG(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Blocked files & symlink escapes inside allowed locations.
+	fHubJSON := filepath.Join(realHome, ".persona", "hub.json")
+	fOtherPersona := filepath.Join(otherPersonaData, "private.md")
+	fNestedHidden := filepath.Join(nestedHidden, "secret.md")
+	fCredInScratch := filepath.Join(assistantScratch, "api_token.md")
+	if err := os.WriteFile(fHubJSON, []byte(`{"token":"redacted"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fOtherPersona, []byte("private data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fNestedHidden, []byte("nested hidden"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fCredInScratch, []byte("token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	linkEscapeHub := filepath.Join(assistantScratch, "escape-hub.md")
+	linkEscapeData := filepath.Join(projectScratch, "escape-data.md")
+	linkEscapeNested := filepath.Join(assistantScratch, "escape-nested.md")
+	if err := os.Symlink(fHubJSON, linkEscapeHub); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(fOtherPersona, linkEscapeData); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(fNestedHidden, linkEscapeNested); err != nil {
+		t.Fatal(err)
+	}
+
+	cat := map[string]Artifact{
+		"ok_assistant":   {ID: "ok_assistant", Title: "summary.md", Path: fAssistant, Kind: KindDoc, Extension: ".md", IsLocal: true},
+		"ok_as_scratch":  {ID: "ok_as_scratch", Title: "brief.md", Path: fAssistantScratch, Kind: KindDoc, Extension: ".md", IsLocal: true},
+		"ok_p_scratch":   {ID: "ok_p_scratch", Title: "budget.csv", Path: fPersonaScratch, Kind: KindSheet, Extension: ".csv", IsLocal: true},
+		"ok_prj_scratch": {ID: "ok_prj_scratch", Title: "chart.png", Path: fProjectScratch, Kind: KindImage, Extension: ".png", IsLocal: true},
+		"bad_hub":        {ID: "bad_hub", Title: "hub.json", Path: fHubJSON, Kind: KindDoc, Extension: ".md", IsLocal: true},
+		"bad_data":       {ID: "bad_data", Title: "private.md", Path: fOtherPersona, Kind: KindDoc, Extension: ".md", IsLocal: true},
+		"bad_nested":     {ID: "bad_nested", Title: "secret.md", Path: fNestedHidden, Kind: KindDoc, Extension: ".md", IsLocal: true},
+		"bad_cred":       {ID: "bad_cred", Title: "api_token.md", Path: fCredInScratch, Kind: KindDoc, Extension: ".md", IsLocal: true},
+		"bad_link_hub":   {ID: "bad_link_hub", Title: "escape-hub.md", Path: linkEscapeHub, Kind: KindDoc, Extension: ".md", IsLocal: true},
+		"bad_link_data":  {ID: "bad_link_data", Title: "escape-data.md", Path: linkEscapeData, Kind: KindDoc, Extension: ".md", IsLocal: true},
+		"bad_link_nest":  {ID: "bad_link_nest", Title: "escape-nested.md", Path: linkEscapeNested, Kind: KindDoc, Extension: ".md", IsLocal: true},
+	}
+
+	// Verify all allowed locations preview cleanly.
+	if res, _ := ReadArtifactPreview(cat, "ok_assistant", linkHome); res.Kind != PreviewMarkdown || !strings.Contains(res.Markdown, "Assistant Summary") {
+		t.Errorf("~/.persona/assistant/summary.md preview failed: %+v", res)
+	}
+	if res, _ := ReadArtifactPreview(cat, "ok_as_scratch", linkHome); res.Kind != PreviewMarkdown || !strings.Contains(res.Markdown, "Scratch Brief") {
+		t.Errorf("~/.persona/assistant/.scratch/report/brief.md preview failed: %+v", res)
+	}
+	if res, _ := ReadArtifactPreview(cat, "ok_p_scratch", linkHome); res.Kind != PreviewTable || len(res.Rows) != 1 {
+		t.Errorf("~/.persona/scratch/budget.csv preview failed: %+v", res)
+	}
+	if res, _ := ReadArtifactPreview(cat, "ok_prj_scratch", linkHome); res.Kind != PreviewImage {
+		t.Errorf("project/.scratch/chart.png preview failed: %+v", res)
+	}
+
+	// Verify every blocked target & symlink escape is refused with PreviewBlocked.
+	for _, id := range []string{"bad_hub", "bad_data", "bad_nested", "bad_cred", "bad_link_hub", "bad_link_data", "bad_link_nest"} {
+		if res, _ := ReadArtifactPreview(cat, id, linkHome); res.Kind != PreviewBlocked {
+			t.Errorf("blocked case %q got Kind=%q, want PreviewBlocked", id, res.Kind)
+		}
+	}
+}
+
 func TestPreviewBlocksSymlinkEscapeHiddenDirsCredentialsAndOversized(t *testing.T) {
 	base := t.TempDir()
 	docsDir := filepath.Join(base, "Documents")
@@ -63,7 +171,6 @@ func TestPreviewBlocksSymlinkEscapeHiddenDirsCredentialsAndOversized(t *testing.
 		t.Fatal(err)
 	}
 
-	// Secret targets inside hidden dir and credential-named files.
 	hiddenNote := filepath.Join(hiddenDir, "note.md")
 	hubCred := filepath.Join(hiddenDir, "hub.json")
 	plainSecret := filepath.Join(docsDir, "my_secret_notes.md")
@@ -81,7 +188,6 @@ func TestPreviewBlocksSymlinkEscapeHiddenDirsCredentialsAndOversized(t *testing.
 		t.Fatal(err)
 	}
 
-	// Symlinks inside a benign directory pointing to hidden dir / credential / system file.
 	linkToHidden := filepath.Join(docsDir, "report.md")
 	linkToCred := filepath.Join(docsDir, "summary.md")
 	linkToHosts := filepath.Join(docsDir, "hosts-copy.md")
@@ -95,13 +201,11 @@ func TestPreviewBlocksSymlinkEscapeHiddenDirsCredentialsAndOversized(t *testing.
 		t.Fatal(err)
 	}
 
-	// Directory masquerading as a .md file.
 	dirAsFile := filepath.Join(docsDir, "folder.md")
 	if err := os.Mkdir(dirAsFile, 0o700); err != nil {
 		t.Fatal(err)
 	}
 
-	// Oversized text file (> 2 MiB) and fake PNG with text bytes.
 	hugeMD := filepath.Join(docsDir, "huge.md")
 	if err := os.WriteFile(hugeMD, bytes.Repeat([]byte("a"), maxTextFileBytes+128), 0o600); err != nil {
 		t.Fatal(err)
@@ -146,7 +250,6 @@ func TestPreviewBlocksSymlinkEscapeHiddenDirsCredentialsAndOversized(t *testing.
 		}
 	}
 
-	// Oversized text must not be loaded into PreviewMarkdown.
 	hugeCat := map[string]Artifact{
 		"art_huge": {ID: "art_huge", Title: "huge.md", Path: hugeMD, Kind: KindDoc, Extension: ".md", IsLocal: true},
 	}
@@ -155,7 +258,6 @@ func TestPreviewBlocksSymlinkEscapeHiddenDirsCredentialsAndOversized(t *testing.
 		t.Fatalf("oversized md = (%+v, %v), want PreviewUnsupported with empty body", hugeRes, err)
 	}
 
-	// Fake PNG must be refused by magic-byte validation both in preview and ui.image.
 	fakeCat := map[string]Artifact{
 		"art_fake": {ID: "art_fake", Title: "fake.png", Path: fakePNG, Kind: KindImage, Extension: ".png", IsLocal: true},
 	}
@@ -236,7 +338,6 @@ func TestPreviewAllowsValidLocalDeliverablesAndHandlesRemoteOrUnsupported(t *tes
 		t.Fatalf("html preview = (%+v, %v), want PreviewUnsupported without inline HTML", htmlRes, err)
 	}
 
-	// Remote artifact must never read local disk even if a same-named file exists locally.
 	remRes, err := ReadArtifactPreview(cat, "art_remote", base)
 	if err != nil || remRes.Kind != PreviewRemote || remRes.Markdown != "" {
 		t.Fatalf("remote preview = (%+v, %v), want PreviewRemote", remRes, err)

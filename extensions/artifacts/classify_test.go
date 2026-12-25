@@ -1,11 +1,15 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
 
 func TestClassifyPathDeliverablesAndExclusions(t *testing.T) {
+	ha := HomeAliases{Home: "/home/alex", RealHome: "/data00/home/alex"}
+
 	accepted := []struct {
 		path     string
 		explicit bool
@@ -23,11 +27,20 @@ func TestClassifyPathDeliverablesAndExclusions(t *testing.T) {
 		{"/home/alex/work/export-bundle.tar.gz", false, KindArchive},
 		{"/home/alex/work/notes.txt", true, KindDoc},
 		{"/home/alex/work/verify-final.png", true, KindImage},
+		// Explicit Persona & project scratch deliverable locations must be accepted:
+		{"~/.persona/assistant/weekly-brief.md", false, KindDoc},
+		{"/home/alex/.persona/assistant/exports/summary.pdf", false, KindPDF},
+		{"/data00/home/alex/.persona/assistant/.scratch/trip/plan.md", false, KindDoc},
+		{"~/.persona/assistant/.scratch/charts/budget.png", false, KindImage},
+		{"~/.persona/scratch/q4-report.csv", false, KindSheet},
+		{"/data00/home/alex/.persona/scratch/slides/demo.pptx", false, KindSlide},
+		{"/home/alex/projects/garden/.scratch/layout.png", false, KindImage},
+		{"/data00/home/alex/projects/garden/.scratch/notes/plan.md", false, KindDoc},
 	}
 	for _, tc := range accepted {
-		kind, _, _, ok := ClassifyPath(tc.path, tc.explicit)
+		kind, _, _, ok := ClassifyPathWithHome(tc.path, tc.explicit, ha, true)
 		if !ok || kind != tc.wantKind {
-			t.Errorf("ClassifyPath(%q, explicit=%v) = (%q, ok=%v), want (%q, true)", tc.path, tc.explicit, kind, ok, tc.wantKind)
+			t.Errorf("ClassifyPathWithHome(%q, explicit=%v) = (%q, ok=%v), want (%q, true)", tc.path, tc.explicit, kind, ok, tc.wantKind)
 		}
 	}
 
@@ -55,7 +68,22 @@ func TestClassifyPathDeliverablesAndExclusions(t *testing.T) {
 		{"/home/alex/work/build.log", true, "log file"},
 		{"/home/alex/work/output.txt", true, "log-like txt"},
 		{"/home/alex/work/plain.txt", false, "non-explicit txt"},
-		{"/home/alex/.persona/hub.json", true, "hidden dir and credential"},
+		// Blocked hidden locations, other ~/.persona dirs, nested hidden dirs, and credentials:
+		{"/home/alex/.persona/hub.json", true, "hub credential"},
+		{"/home/alex/.persona/operator.json", true, "operator credential"},
+		{"/home/alex/.persona/data/private-notes.md", true, "other ~/.persona subdir"},
+		{"/home/alex/.persona/config/settings.md", true, "other ~/.persona subdir"},
+		{"/home/alex/.persona/other/.scratch/report.md", true, "scratch under blocked .persona subdir"},
+		{"/home/alex/.persona/assistant/.hidden/report.md", true, "nested hidden dir in assistant"},
+		{"/home/alex/.persona/assistant/.scratch/.cache/report.md", true, "nested hidden dir in assistant/.scratch"},
+		{"/home/alex/.persona/assistant/.scratch/hub.json", true, "credential filename in allowed dir"},
+		{"/home/alex/.persona/assistant/api_token.md", true, "token filename in allowed dir"},
+		{"/home/alex/.persona/scratch/.secret/report.md", true, "nested hidden dir in scratch"},
+		{"/home/alex/projects/garden/.scratch/.hidden/plan.md", true, "nested hidden dir in project .scratch"},
+		{"/home/alex/projects/garden/.scratch/.env", true, "env file in project .scratch"},
+		{"/home/alex/projects/garden/.scratch/secret_notes.md", true, "secret name in project .scratch"},
+		{"/home/alex/.ssh/.scratch/key.md", true, "scratch inside blocked .ssh dir"},
+		{"/.scratch/root-file.md", true, "root-level .scratch"},
 		{"/home/alex/.ssh/id_rsa.pub", true, "hidden ssh dir"},
 		{"/home/alex/work/hub.json", true, "hub credential filename"},
 		{"/home/alex/work/operator.json", true, "operator credential filename"},
@@ -65,10 +93,52 @@ func TestClassifyPathDeliverablesAndExclusions(t *testing.T) {
 		{"/etc/passwd", true, "system path"},
 	}
 	for _, tc := range rejected {
-		kind, _, _, ok := ClassifyPath(tc.path, tc.explicit)
+		kind, _, _, ok := ClassifyPathWithHome(tc.path, tc.explicit, ha, true)
 		if ok {
-			t.Errorf("ClassifyPath(%q, explicit=%v) accepted as %q; must reject (%s)", tc.path, tc.explicit, kind, tc.reason)
+			t.Errorf("ClassifyPathWithHome(%q, explicit=%v) accepted as %q; must reject (%s)", tc.path, tc.explicit, kind, tc.reason)
 		}
+	}
+}
+
+func TestHomeAliasDeduplication(t *testing.T) {
+	// Simulate /home/alex -> /data00/home/alex symlink alias.
+	tmp := t.TempDir()
+	realHome := filepath.Join(tmp, "data00", "home", "alex")
+	linkParent := filepath.Join(tmp, "home")
+	linkHome := filepath.Join(linkParent, "alex")
+	if err := os.MkdirAll(filepath.Join(realHome, ".persona", "assistant", ".scratch"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(linkParent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realHome, linkHome); err != nil {
+		t.Fatal(err)
+	}
+
+	ha := NewHomeAliases(linkHome)
+	p1 := filepath.Join(linkHome, ".persona", "assistant", ".scratch", "report.md")
+	p2 := filepath.Join(realHome, ".persona", "assistant", ".scratch", "report.md")
+	p3 := "~/.persona/assistant/.scratch/report.md"
+
+	_, _, c1, ok1 := ClassifyPathWithHome(p1, true, ha, false)
+	_, _, c2, ok2 := ClassifyPathWithHome(p2, true, ha, false)
+	_, _, c3, ok3 := ClassifyPathWithHome(p3, true, ha, false)
+	if !ok1 || !ok2 || !ok3 {
+		t.Fatalf("expected all three alias paths to classify ok, got %v %v %v", ok1, ok2, ok3)
+	}
+	if c1 != c2 || c2 != c3 {
+		t.Fatalf("alias paths did not canonicalize identically: %q vs %q vs %q", c1, c2, c3)
+	}
+
+	t1 := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	merged := MergeArtifacts([]Artifact{
+		{CanonicalPath: c1, Path: c1, Kind: KindDoc, Extension: ".md", IsLocal: true, UpdatedAt: t1},
+		{CanonicalPath: c2, Path: c2, Kind: KindDoc, Extension: ".md", IsLocal: true, UpdatedAt: t2},
+	})
+	if len(merged) != 1 || merged[0].UpdateCount != 2 || !merged[0].UpdatedAt.Equal(t2) {
+		t.Fatalf("home alias paths failed to deduplicate into 1 updated artifact: %+v", merged)
 	}
 }
 

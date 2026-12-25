@@ -38,6 +38,7 @@ type texts struct {
 
 	fromSource  string // %s -> task or agent title
 	updatedTag  string
+	missingTag  string
 	pinnedBadge string
 	onComputer  string // %s -> computer display name
 
@@ -119,6 +120,7 @@ var zhHansTexts = &texts{
 
 	fromSource:  "来自：%s",
 	updatedTag:  "已更新",
+	missingTag:  "原文件已移除",
 	pinnedBadge: "已置顶",
 	onComputer:  "位于 %s",
 
@@ -202,6 +204,7 @@ var enTexts = &texts{
 
 	fromSource:  "From: %s",
 	updatedTag:  "Updated",
+	missingTag:  "File removed",
 	pinnedBadge: "Pinned",
 	onComputer:  "On %s",
 
@@ -285,6 +288,7 @@ var jaTexts = &texts{
 
 	fromSource:  "作成元：%s",
 	updatedTag:  "更新済み",
+	missingTag:  "元ファイルなし",
 	pinnedBadge: "ピン留め",
 	onComputer:  "%s に保存",
 

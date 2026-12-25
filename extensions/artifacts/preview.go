@@ -77,10 +77,11 @@ func expandHome(p, homeDir string) (string, error) {
 	return p, nil
 }
 
-// ValidateLocalArtifactPath resolves symlinks and enforces strict security checks on both the lexical
-// path and the final symlink-resolved path before any bytes are read.
+// ValidateLocalArtifactPath resolves symlinks and enforces the exact same hidden-directory and
+// credential policy as artifact classification on both the lexical path and the resolved real path.
 func ValidateLocalArtifactPath(rawPath, homeDir string) (string, os.FileInfo, error) {
-	expanded, err := expandHome(rawPath, homeDir)
+	ha := NewHomeAliases(homeDir)
+	expanded, err := expandHome(rawPath, ha.Home)
 	if err != nil {
 		return "", nil, err
 	}
@@ -88,7 +89,7 @@ func ValidateLocalArtifactPath(rawPath, homeDir string) (string, os.FileInfo, er
 	if err != nil {
 		return "", nil, errSecurityBlocked
 	}
-	if err := checkPathPolicy(absPath); err != nil {
+	if err := checkPathPolicy(absPath, ha); err != nil {
 		return "", nil, err
 	}
 
@@ -103,9 +104,9 @@ func ValidateLocalArtifactPath(rawPath, homeDir string) (string, os.FileInfo, er
 	if err != nil {
 		return "", nil, errSecurityBlocked
 	}
-	// Re-apply every check AFTER symlink resolution so a benign link cannot escape into
-	// hidden directories, credentials, system paths, or non-deliverable files.
-	if err := checkPathPolicy(resolvedAbs); err != nil {
+	// Re-apply every check AFTER symlink resolution so a benign link inside an allowed folder
+	// cannot escape into ~/.persona/hub.json, other hidden directories, credentials, or system paths.
+	if err := checkPathPolicy(resolvedAbs, ha); err != nil {
 		return "", nil, err
 	}
 
@@ -122,12 +123,12 @@ func ValidateLocalArtifactPath(rawPath, homeDir string) (string, os.FileInfo, er
 	return resolvedAbs, info, nil
 }
 
-func checkPathPolicy(absPath string) error {
+func checkPathPolicy(absPath string, ha HomeAliases) error {
 	slash := filepath.ToSlash(filepath.Clean(absPath))
 	if !strings.HasPrefix(slash, "/") {
 		return errSecurityBlocked
 	}
-	if IsSystemPath(slash) || HasHiddenSegment(slash) {
+	if IsSystemPath(slash) || HasDisallowedHiddenSegment(slash, ha, false) {
 		return errSecurityBlocked
 	}
 	base := filepath.Base(absPath)
@@ -139,6 +140,16 @@ func checkPathPolicy(absPath string) error {
 		return errSecurityBlocked
 	}
 	return nil
+}
+
+// LocalFileMissing reports whether an indexed local artifact's file no longer exists on disk.
+// Security-blocked or remote paths return false so they are handled by their own states without leaking info.
+func LocalFileMissing(art Artifact, homeDir string) bool {
+	if !art.IsLocal || strings.TrimSpace(art.Path) == "" {
+		return false
+	}
+	_, _, err := ValidateLocalArtifactPath(art.Path, homeDir)
+	return errors.Is(err, errFileMissing)
 }
 
 func openValidatedRegularFile(resolved string, expected os.FileInfo, maxBytes int64) ([]byte, int64, error) {
@@ -235,7 +246,6 @@ func ReadArtifactPreview(byID map[string]Artifact, artifactID, homeDir string) (
 		if info.Size() > maxImageFileBytes {
 			return PreviewResult{Kind: PreviewUnsupported, SizeBytes: info.Size()}, nil
 		}
-		// Verify magic bytes before advertising an image ref.
 		raw, size, err := openValidatedRegularFile(resolved, info, maxImageFileBytes)
 		if err != nil {
 			return mapPreviewErrorWithSize(err, size), nil
@@ -250,8 +260,6 @@ func ReadArtifactPreview(byID map[string]Artifact, artifactID, homeDir string) (
 		}, nil
 
 	default:
-		// PDF, HTML/web pages, Office docs, SVG, media, archives: verify existence if local for size display,
-		// but never render raw HTML or binary bytes inline.
 		_, info, err := ValidateLocalArtifactPath(art.Path, homeDir)
 		if err != nil {
 			if errors.Is(err, errSecurityBlocked) {
@@ -327,12 +335,10 @@ func mapPreviewErrorWithSize(err error, size int64) PreviewResult {
 }
 
 func sanitizeUTF8Excerpt(raw []byte, limit int) (string, bool) {
-	// Strip UTF-8 BOM if present.
 	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
 	truncated := false
 	if len(raw) > limit {
 		raw = raw[:limit]
-		// Back off to a valid UTF-8 rune boundary.
 		for len(raw) > 0 && !utf8.Valid(raw) {
 			raw = raw[:len(raw)-1]
 		}

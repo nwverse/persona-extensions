@@ -65,6 +65,7 @@ type fakeHubSource struct {
 	machines []hubMachine
 	todos    []hubTodo
 	sessions []hubSession
+	archived []hubSession
 	items    map[string][]hubSessionItem
 	convs    []wire.AssistantConversation
 	msgs     map[string][]wire.AssistantMessage
@@ -90,6 +91,11 @@ func (f *fakeHubSource) Sessions(_ context.Context) ([]hubSession, error) {
 	return f.sessions, nil
 }
 
+func (f *fakeHubSource) ArchivedSessions(_ context.Context) ([]hubSession, error) {
+	f.calls.Add(1)
+	return f.archived, nil
+}
+
 func (f *fakeHubSource) SessionItems(_ context.Context, mid, sid string, _ int) ([]hubSessionItem, error) {
 	f.calls.Add(1)
 	return f.items[mid+"/"+sid], nil
@@ -103,9 +109,13 @@ func (f *fakeHubSource) AssistantConversations(_ context.Context, limit int) ([]
 	return f.convs, nil
 }
 
-func (f *fakeHubSource) AssistantMessages(_ context.Context, convID string, _ int) ([]wire.AssistantMessage, error) {
+func (f *fakeHubSource) AssistantMessages(_ context.Context, convID string, limit int) ([]wire.AssistantMessage, error) {
 	f.calls.Add(1)
-	return f.msgs[convID], nil
+	msgs := f.msgs[convID]
+	if limit > 0 && len(msgs) > limit {
+		return msgs[len(msgs)-limit:], nil
+	}
+	return msgs, nil
 }
 
 func assertValidExtensionView(t *testing.T, v *wire.View) {
@@ -198,14 +208,16 @@ func TestAppNavPageSidePanelProgressiveDisclosureAndDetailPreview(t *testing.T) 
 		},
 	}
 
+	stBackend := newFakeStorage()
+	prefsStore := NewPrefsStore(stBackend, func() time.Time { return now })
+	idxStore := NewIndexStore(stBackend)
 	app := &App{
-		Collector: NewCollector(src, func() time.Time { return now }),
-		Store:     NewPrefsStore(newFakeStorage(), func() time.Time { return now }),
+		Collector: NewCollectorWithStores(src, idxStore, prefsStore, tmp, func() time.Time { return now }),
+		Store:     prefsStore,
 		HomeDir:   tmp,
 		Now:       func() time.Time { return now },
 	}
 
-	// 1. nav_page defaults to all conversations (4 items <= 8 -> no search/tabs).
 	navView, err := app.Render(context.Background(), &ext.UIRequest{
 		UIParams: wire.UIParams{Contribution: uiPageAll, Placement: wire.PlacementNavPage, Locale: "zh-Hans"},
 	})
@@ -220,7 +232,6 @@ func TestAppNavPageSidePanelProgressiveDisclosureAndDetailPreview(t *testing.T) 
 		t.Fatalf("nav_page default scope = %+v, want %q", navView.Filter, scopeAll)
 	}
 
-	// 2. side_panel defaults to the most recent conversation with artifacts ("conv-trip").
 	panelView, err := app.Render(context.Background(), &ext.UIRequest{
 		UIParams: wire.UIParams{Contribution: uiPagePanel, Placement: wire.PlacementSidePanel, Locale: "zh-Hans"},
 	})
@@ -232,7 +243,6 @@ func TestAppNavPageSidePanelProgressiveDisclosureAndDetailPreview(t *testing.T) 
 		t.Fatalf("side_panel default scope = %+v, want conv-trip", panelView.Filter)
 	}
 
-	// Check Persona self-produced item has NO "来自：" while dispatched Agent item has "来自：Compare hotels & budget".
 	var selfID, remoteID string
 	for _, sec := range panelView.Sections {
 		for _, item := range sec.Items {
@@ -260,7 +270,6 @@ func TestAppNavPageSidePanelProgressiveDisclosureAndDetailPreview(t *testing.T) 
 		t.Fatalf("expected selfID and remoteID in side panel, got self=%q remote=%q", selfID, remoteID)
 	}
 
-	// 3. Open local markdown detail preview and verify MarkdownComponent + valid wire View.
 	openSelf, err := app.Action(context.Background(), &ext.UIRequest{
 		UIParams: wire.UIParams{
 			Contribution: uiPagePanel,
@@ -287,7 +296,6 @@ func TestAppNavPageSidePanelProgressiveDisclosureAndDetailPreview(t *testing.T) 
 		t.Fatalf("expected inline Markdown preview for local packing-list.md")
 	}
 
-	// 4. Open remote PDF detail preview and verify location + CopyAction + persona://session open link.
 	openRemote, err := app.Action(context.Background(), &ext.UIRequest{
 		UIParams: wire.UIParams{
 			Contribution: uiPagePanel,
@@ -333,7 +341,6 @@ func TestAppLongListFoldingSearchTabsPinAndHide(t *testing.T) {
 	}
 
 	var msgs []wire.AssistantMessage
-	// 5 recent items + 7 older items across Nov and Oct = 12 items (> 8 threshold).
 	msgs = append(msgs, wire.AssistantMessage{
 		Seq: 1, At: now.Add(-1 * time.Hour), Role: "assistant",
 		Text: "file: " + diskFile,
@@ -361,9 +368,10 @@ func TestAppLongListFoldingSearchTabsPinAndHide(t *testing.T) {
 		convs: []wire.AssistantConversation{{ID: "conv-long", Title: "Long Running Project", Updated: now}},
 		msgs:  map[string][]wire.AssistantMessage{"conv-long": msgs},
 	}
-	store := NewPrefsStore(newFakeStorage(), func() time.Time { return now })
+	stBackend := newFakeStorage()
+	store := NewPrefsStore(stBackend, func() time.Time { return now })
 	app := &App{
-		Collector: NewCollector(src, func() time.Time { return now }),
+		Collector: NewCollectorWithStores(src, NewIndexStore(stBackend), store, tmp, func() time.Time { return now }),
 		Store:     store,
 		HomeDir:   tmp,
 		Now:       func() time.Time { return now },
@@ -394,7 +402,6 @@ func TestAppLongListFoldingSearchTabsPinAndHide(t *testing.T) {
 		t.Fatalf("collapsed earlier month sections = %d, want 2 (Nov and Oct)", collapsedSections)
 	}
 
-	// Pin the first artifact and verify pinned section appears first.
 	pinRes, err := app.Action(context.Background(), &ext.UIRequest{
 		UIParams: wire.UIParams{
 			Contribution: uiPageAll, Placement: wire.PlacementNavPage, Locale: "en",
@@ -409,7 +416,6 @@ func TestAppLongListFoldingSearchTabsPinAndHide(t *testing.T) {
 		t.Fatalf("expected first section to be pinned, got %+v", pinRes.View.Sections[0].Key)
 	}
 
-	// Hide the item on disk and verify: removed from list, hidden restore section appears, original file untouched!
 	hideRes, err := app.Action(context.Background(), &ext.UIRequest{
 		UIParams: wire.UIParams{
 			Contribution: uiPageAll, Placement: wire.PlacementNavPage, Locale: "en",
@@ -439,7 +445,6 @@ func TestAppLongListFoldingSearchTabsPinAndHide(t *testing.T) {
 		t.Fatalf("original file was modified or deleted: content=%q err=%v", string(rawDisk), err)
 	}
 
-	// Restore hidden items.
 	restRes, err := app.Action(context.Background(), &ext.UIRequest{
 		UIParams: wire.UIParams{
 			Contribution: uiPageAll, Placement: wire.PlacementNavPage, Locale: "en",
@@ -457,6 +462,181 @@ func TestAppLongListFoldingSearchTabsPinAndHide(t *testing.T) {
 	}
 }
 
+func TestPersistentIndexSurvivesScrollOutRestartEvictionMissingAndHideReappear(t *testing.T) {
+	now := time.Date(2026, 12, 25, 14, 0, 0, 0, time.UTC)
+	curNow := now
+	clock := func() time.Time { return curNow }
+
+	tmp := t.TempDir()
+	scratchDir := filepath.Join(tmp, ".persona", "assistant", ".scratch")
+	if err := os.MkdirAll(scratchDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	earlyFile := filepath.Join(scratchDir, "early-plan.md")
+	updatableFile := filepath.Join(scratchDir, "living-budget.csv")
+	if err := os.WriteFile(earlyFile, []byte("# Early Plan"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(updatableFile, []byte("Item,Cost\nA,10\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	storage := newFakeStorage()
+	src := &fakeHubSource{
+		convs: []wire.AssistantConversation{{ID: "conv-long", Title: "Six-Week Plan", Updated: now}},
+		msgs: map[string][]wire.AssistantMessage{
+			"conv-long": {
+				{Seq: 1, At: now.Add(-48 * time.Hour), Role: "assistant", Text: "file: " + earlyFile},
+				{Seq: 2, At: now.Add(-24 * time.Hour), Role: "assistant", Text: "file: " + updatableFile},
+			},
+		},
+	}
+
+	prefs1 := NewPrefsStore(storage, clock)
+	idx1 := NewIndexStore(storage)
+	col1 := NewCollectorWithStores(src, idx1, prefs1, tmp, clock)
+
+	// 1. First run collects and persists both files.
+	cat1, err := col1.Collect(context.Background(), true)
+	if err != nil {
+		t.Fatalf("initial Collect: %v", err)
+	}
+	if !cat1.Backfilled || len(cat1.Artifacts) != 2 {
+		t.Fatalf("expected first-run backfill with 2 artifacts, got backfilled=%v len=%d", cat1.Backfilled, len(cat1.Artifacts))
+	}
+
+	// 2. Conversation scrolls forward by 50 new messages (earlyFile rolls past the 40-message window).
+	var newMsgs []wire.AssistantMessage
+	for i := 3; i <= 52; i++ {
+		newMsgs = append(newMsgs, wire.AssistantMessage{
+			Seq: i, At: now.Add(-time.Duration(55-i) * time.Minute), Role: "assistant",
+			Text: fmt.Sprintf("status update %d", i),
+		})
+	}
+	src.msgs["conv-long"] = newMsgs
+
+	// 3. Simulate extension restart: brand new Collector/IndexStore/PrefsStore sharing Hub storage.
+	prefs2 := NewPrefsStore(storage, clock)
+	idx2 := NewIndexStore(storage)
+	col2 := NewCollectorWithStores(src, idx2, prefs2, tmp, clock)
+	cat2, err := col2.Collect(context.Background(), true)
+	if err != nil {
+		t.Fatalf("post-restart Collect: %v", err)
+	}
+	if cat2.Backfilled {
+		t.Fatalf("expected second run to skip backfill after restart")
+	}
+	if len(cat2.Artifacts) != 2 {
+		t.Fatalf("artifacts lost after scrolling out of 40-message window & restart: got %d, want 2", len(cat2.Artifacts))
+	}
+
+	// 4. Delete earlyFile on disk: list must still render without error and mark it Missing.
+	if err := os.Remove(earlyFile); err != nil {
+		t.Fatal(err)
+	}
+	catMissing, err := col2.Collect(context.Background(), true)
+	if err != nil {
+		t.Fatalf("Collect after local file removal: %v", err)
+	}
+	var earlyArt, updatableArt Artifact
+	for _, a := range catMissing.Artifacts {
+		if a.Title == "early-plan.md" {
+			earlyArt = a
+		}
+		if a.Title == "living-budget.csv" {
+			updatableArt = a
+		}
+	}
+	if !earlyArt.Missing {
+		t.Fatalf("expected deleted local file to be marked Missing=true")
+	}
+	app2 := &App{Collector: col2, Store: prefs2, HomeDir: tmp, Now: clock}
+	missingView, err := app2.Render(context.Background(), &ext.UIRequest{
+		UIParams: wire.UIParams{Contribution: uiPagePanel, Placement: wire.PlacementSidePanel, Locale: "zh-Hans"},
+	})
+	if err != nil {
+		t.Fatalf("Render with missing local file: %v", err)
+	}
+	assertValidExtensionView(t, missingView)
+	foundMissingLabel := false
+	for _, sec := range missingView.Sections {
+		for _, it := range sec.Items {
+			if it.Type == wire.ComponentRow && it.Title == "early-plan.md" && strings.Contains(it.Subtitle, "原文件已移除") {
+				foundMissingLabel = true
+			}
+		}
+	}
+	if !foundMissingLabel {
+		t.Fatalf("expected row subtitle to note missing original file")
+	}
+
+	// 5. Remove updatableFile from list: routine re-scan at same UpdatedAt must NOT re-add it.
+	if err := prefs2.Hide(context.Background(), updatableArt.ID, updatableArt.UpdatedAt); err != nil {
+		t.Fatalf("Hide: %v", err)
+	}
+	src.msgs["conv-long"] = append(src.msgs["conv-long"], wire.AssistantMessage{
+		Seq: 53, At: updatableArt.UpdatedAt, Role: "assistant", Text: "file: " + updatableFile,
+	})
+	catStillHidden, err := col2.Collect(context.Background(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pLoaded := prefs2.Load(context.Background())
+	if !pLoaded.IsHiddenAt(updatableArt.ID, catStillHidden.ByID[updatableArt.ID].UpdatedAt) {
+		t.Fatalf("removed item reappeared on routine re-scan without a newer update")
+	}
+
+	// 6. Now the file is updated in a newer turn (+2h): deduplicates to 1 entry AND reappears!
+	updatedAt := now.Add(2 * time.Hour)
+	curNow = updatedAt
+	src.msgs["conv-long"] = append(src.msgs["conv-long"], wire.AssistantMessage{
+		Seq: 54, At: updatedAt, Role: "assistant", Text: "file: " + updatableFile,
+	})
+	catUpdated, err := col2.Collect(context.Background(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(catUpdated.Artifacts) != 2 {
+		t.Fatalf("expected updated file to deduplicate into 1 entry (total 2), got %d", len(catUpdated.Artifacts))
+	}
+	refreshed := catUpdated.ByID[updatableArt.ID]
+	if refreshed.UpdateCount < 2 || !refreshed.UpdatedAt.Equal(updatedAt) {
+		t.Fatalf("expected deduplicated updated artifact, got %+v", refreshed)
+	}
+	if pLoaded.IsHiddenAt(updatableArt.ID, refreshed.UpdatedAt) {
+		t.Fatalf("updated artifact at newer timestamp should reappear after being hidden earlier")
+	}
+
+	// 7. Eviction policy: pinned items are NEVER evicted when exceeding cap; oldest unpinned drop.
+	var many []Artifact
+	for i := 0; i < 10; i++ {
+		many = append(many, Artifact{
+			ID:            fmt.Sprintf("art_%02d", i),
+			Title:         fmt.Sprintf("doc-%02d.md", i),
+			CanonicalPath: fmt.Sprintf("/Users/alex/Docs/doc-%02d.md", i),
+			UpdatedAt:     now.Add(-time.Duration(i) * time.Hour),
+		})
+	}
+	// Pin the oldest item (art_09) and enforce cap of 5.
+	pinnedSet := map[string]bool{"art_09": true}
+	capped := EnforceIndexCap(many, pinnedSet, 5)
+	if len(capped) != 5 {
+		t.Fatalf("len(capped) = %d, want 5", len(capped))
+	}
+	keptPinned := false
+	for _, a := range capped {
+		if a.ID == "art_09" {
+			keptPinned = true
+		}
+		if a.ID == "art_08" {
+			t.Fatalf("oldest unpinned art_08 should have been evicted")
+		}
+	}
+	if !keptPinned {
+		t.Fatalf("pinned oldest item art_09 was evicted")
+	}
+}
+
 func TestCollectorBoundedRequestsAndCacheInvalidation(t *testing.T) {
 	now := time.Date(2026, 12, 25, 14, 0, 0, 0, time.UTC)
 	src := &fakeHubSource{
@@ -464,7 +644,6 @@ func TestCollectorBoundedRequestsAndCacheInvalidation(t *testing.T) {
 		items:    map[string][]hubSessionItem{},
 		msgs:     map[string][]wire.AssistantMessage{},
 	}
-	// Seed 20 conversations and 25 sessions (far more than scan caps).
 	for i := 0; i < 20; i++ {
 		cid := fmt.Sprintf("conv-%02d", i)
 		src.convs = append(src.convs, wire.AssistantConversation{
@@ -487,17 +666,17 @@ func TestCollectorBoundedRequestsAndCacheInvalidation(t *testing.T) {
 		}}
 	}
 
+	// Test incremental cap (without backfill) <= 24 requests.
 	col := NewCollector(src, func() time.Time { return now })
 	cat, err := col.Collect(context.Background(), false)
 	if err != nil {
 		t.Fatalf("Collect: %v", err)
 	}
-	// Max budget: 4 base calls + 8 conv message scans + 12 session item scans = 24 requests.
 	if cat.RequestCount > 24 || src.calls.Load() > 24 {
-		t.Fatalf("cold refresh exceeded bounded cap: catalog=%d actual=%d (max 24)", cat.RequestCount, src.calls.Load())
+		t.Fatalf("incremental cold refresh exceeded bounded cap: catalog=%d actual=%d (max 24)", cat.RequestCount, src.calls.Load())
 	}
 
-	// Second call within TTL must hit cache with 0 Hub requests.
+	// Cache hit within TTL must make 0 Hub requests.
 	before := src.calls.Load()
 	if _, err := col.Collect(context.Background(), false); err != nil {
 		t.Fatalf("cached Collect: %v", err)
@@ -514,6 +693,18 @@ func TestCollectorBoundedRequestsAndCacheInvalidation(t *testing.T) {
 	if col.Cached() != nil {
 		t.Fatalf("expected cache invalidated after agent.finished")
 	}
+
+	// Test one-time backfill cap <= 41 requests.
+	src.calls.Store(0)
+	st := newFakeStorage()
+	colBF := NewCollectorWithStores(src, NewIndexStore(st), NewPrefsStore(st, func() time.Time { return now }), "", func() time.Time { return now })
+	catBF, err := colBF.Collect(context.Background(), true)
+	if err != nil {
+		t.Fatalf("backfill Collect: %v", err)
+	}
+	if !catBF.Backfilled || catBF.RequestCount > 41 || src.calls.Load() > 41 {
+		t.Fatalf("backfill exceeded bounded cap: backfilled=%v catalog=%d actual=%d (max 41)", catBF.Backfilled, catBF.RequestCount, src.calls.Load())
+	}
 }
 
 func TestLocalizationCompleteness(t *testing.T) {
@@ -522,7 +713,7 @@ func TestLocalizationCompleteness(t *testing.T) {
 		tr := textsFor(locale)
 		if tr.title == "" || tr.allConversations == "" || tr.searchPlaceholder == "" ||
 			tr.actionPin == "" || tr.actionCopyPath == "" || tr.actionRemove == "" ||
-			tr.previewRemoteNote == "" || tr.previewBlocked == "" {
+			tr.missingTag == "" || tr.previewRemoteNote == "" || tr.previewBlocked == "" {
 			t.Errorf("locale %q has empty required text fields", locale)
 		}
 		if tr.relativeTime(now, now.Add(-5*time.Minute)) == "" || tr.monthLabel(now) == "" {

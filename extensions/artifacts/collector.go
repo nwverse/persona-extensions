@@ -21,6 +21,7 @@ import (
 )
 
 const (
+	// Incremental refresh bounds (upper bound: 4 base + 8 convs + 12 sessions = 24 requests).
 	defaultMaxConversations = 8
 	defaultListConvsLimit   = 12
 	defaultMaxTodosOpen     = 25
@@ -28,8 +29,18 @@ const (
 	defaultMaxSessions      = 12
 	defaultSessionTurns     = 2
 	defaultMsgLimit         = 40
-	defaultCacheTTL         = 45 * time.Second
-	maxHTTPResponseBytes    = 8 << 20
+
+	// One-time first-run backfill bounds (upper bound: 5 base + 16 convs + 20 sessions = 41 requests).
+	backfillMaxConversations = 16
+	backfillListConvsLimit   = 20
+	backfillMaxTodosOpen     = 40
+	backfillMaxTodosClosed   = 40
+	backfillMaxSessions      = 20
+	backfillSessionTurns     = 3
+	backfillMsgLimit         = 100
+
+	defaultCacheTTL      = 45 * time.Second
+	maxHTTPResponseBytes = 8 << 20
 )
 
 // ConversationGroup represents one selectable conversation/session scope in the filter dropdown.
@@ -48,6 +59,7 @@ type Catalog struct {
 	Conversations []ConversationGroup
 	FetchedAt     time.Time
 	RequestCount  int
+	Backfilled    bool
 }
 
 type hubMachine struct {
@@ -131,6 +143,7 @@ type hubSource interface {
 	Machines(ctx context.Context) ([]hubMachine, error)
 	Todos(ctx context.Context, limit, closedLimit int) ([]hubTodo, error)
 	Sessions(ctx context.Context) ([]hubSession, error)
+	ArchivedSessions(ctx context.Context) ([]hubSession, error)
 	SessionItems(ctx context.Context, machineID, sessionID string, turns int) ([]hubSessionItem, error)
 	AssistantConversations(ctx context.Context, limit int) ([]wire.AssistantConversation, error)
 	AssistantMessages(ctx context.Context, convID string, limit int) ([]wire.AssistantMessage, error)
@@ -222,6 +235,16 @@ func (s *realHubSource) Sessions(ctx context.Context) ([]hubSession, error) {
 	return out.Sessions, nil
 }
 
+func (s *realHubSource) ArchivedSessions(ctx context.Context) ([]hubSession, error) {
+	var out struct {
+		Sessions []hubSession `json:"sessions"`
+	}
+	if err := s.getJSON(ctx, "/api/v1/sessions/archived", &out); err != nil {
+		return nil, err
+	}
+	return out.Sessions, nil
+}
+
 func (s *realHubSource) SessionItems(ctx context.Context, machineID, sessionID string, turns int) ([]hubSessionItem, error) {
 	p := fmt.Sprintf("/api/v1/sessions/%s/%s/items?turns=%d&lazy_images=1",
 		url.PathEscape(machineID), url.PathEscape(sessionID), max(turns, 1))
@@ -256,9 +279,13 @@ func (s *realHubSource) AssistantMessages(ctx context.Context, convID string, li
 	return res.Messages, nil
 }
 
-// Collector builds and caches a bounded Catalog of artifacts across Persona conversations and Agent sessions.
+// Collector builds, caches, and incrementally persists a bounded Catalog of artifacts across
+// Persona conversations and Agent sessions.
 type Collector struct {
 	source           hubSource
+	indexStore       *IndexStore
+	prefsStore       *PrefsStore
+	homeAliases      HomeAliases
 	localHostname    string
 	now              func() time.Time
 	cacheTTL         time.Duration
@@ -270,12 +297,19 @@ type Collector struct {
 }
 
 func NewCollector(source hubSource, now func() time.Time) *Collector {
+	return NewCollectorWithStores(source, nil, nil, "", now)
+}
+
+func NewCollectorWithStores(source hubSource, indexStore *IndexStore, prefsStore *PrefsStore, homeDir string, now func() time.Time) *Collector {
 	if now == nil {
 		now = time.Now
 	}
 	host, _ := os.Hostname()
 	return &Collector{
 		source:           source,
+		indexStore:       indexStore,
+		prefsStore:       prefsStore,
+		homeAliases:      NewHomeAliases(homeDir),
 		localHostname:    host,
 		now:              now,
 		cacheTTL:         defaultCacheTTL,
@@ -284,7 +318,7 @@ func NewCollector(source hubSource, now func() time.Time) *Collector {
 	}
 }
 
-// Invalidate drops the cached catalog so the next render fetches fresh data.
+// Invalidate drops the in-memory cached catalog so the next render performs an incremental refresh.
 func (c *Collector) Invalidate() {
 	c.mu.Lock()
 	c.cache = nil
@@ -298,7 +332,8 @@ func (c *Collector) Cached() *Catalog {
 	return c.cache
 }
 
-// Collect returns a cached catalog when fresh, or performs one bounded refresh.
+// Collect returns a cached catalog when fresh, or performs one bounded refresh (with a one-time
+// bounded backfill on first run) merged with the persistent artifact index.
 func (c *Collector) Collect(ctx context.Context, force bool) (*Catalog, error) {
 	now := c.now()
 	c.mu.Lock()
@@ -311,6 +346,29 @@ func (c *Collector) Collect(ctx context.Context, force bool) (*Catalog, error) {
 
 	if c.source == nil {
 		return nil, errors.New("hub source not initialized")
+	}
+
+	var persisted PersistedIndex
+	if c.indexStore != nil {
+		persisted = c.indexStore.Load(ctx)
+	}
+	isBackfill := c.indexStore != nil && persisted.BackfilledAt.IsZero()
+
+	listConvsLimit := defaultListConvsLimit
+	maxConvs := c.maxConversations
+	msgLimit := defaultMsgLimit
+	todosOpen := defaultMaxTodosOpen
+	todosClosed := defaultMaxTodosClosed
+	maxSessions := c.maxSessions
+	sessionTurns := defaultSessionTurns
+	if isBackfill {
+		listConvsLimit = backfillListConvsLimit
+		maxConvs = backfillMaxConversations
+		msgLimit = backfillMsgLimit
+		todosOpen = backfillMaxTodosOpen
+		todosClosed = backfillMaxTodosClosed
+		maxSessions = backfillMaxSessions
+		sessionTurns = backfillSessionTurns
 	}
 
 	var reqCount atomic.Int32
@@ -364,20 +422,31 @@ func (c *Collector) Collect(ctx context.Context, force bool) (*Catalog, error) {
 		return mid
 	}
 
+	// Canonical machine key for deduplication: all Hub-local aliases normalize to "".
+	canonicalMachineID := func(mid string) string {
+		if isLocalMachine(mid) {
+			return ""
+		}
+		return strings.TrimSpace(mid)
+	}
+
+	classifyForMachine := func(raw string, explicit, local bool) (ArtifactKind, string, string, bool) {
+		if local {
+			return ClassifyPathWithHome(raw, explicit, c.homeAliases, false)
+		}
+		return ClassifyPathWithHome(raw, explicit, HomeAliases{}, true)
+	}
+
 	// 2. Fetch recent Persona conversations (1 RPC).
 	reqCount.Add(1)
-	convs, err := c.source.AssistantConversations(ctx, defaultListConvsLimit)
+	convs, err := c.source.AssistantConversations(ctx, listConvsLimit)
 	convTitleByID := make(map[string]string, len(convs))
 	if err == nil {
 		okSources++
 		for _, conv := range convs {
 			title := strings.TrimSpace(conv.Title)
 			if title == "" {
-				if conv.Main {
-					title = "Persona"
-				} else {
-					title = "Persona"
-				}
+				title = "Persona"
 			}
 			convTitleByID[conv.ID] = title
 		}
@@ -387,7 +456,7 @@ func (c *Collector) Collect(ctx context.Context, force bool) (*Catalog, error) {
 
 	// 3. Fetch bounded recent Todos (1 HTTP request).
 	reqCount.Add(1)
-	todos, err := c.source.Todos(ctx, defaultMaxTodosOpen, defaultMaxTodosClosed)
+	todos, err := c.source.Todos(ctx, todosOpen, todosClosed)
 	if err == nil {
 		okSources++
 	} else {
@@ -401,7 +470,22 @@ func (c *Collector) Collect(ctx context.Context, force bool) (*Catalog, error) {
 		todoTitle string
 	}
 	sessionLinks := make(map[string]agentTodoLink)
-	var candidates []Artifact
+
+	// Start from previously persisted artifacts so older deliverables that rolled out of the
+	// recent window are never lost across refreshes or restarts.
+	candidates := make([]Artifact, 0, len(persisted.Artifacts)+32)
+	for _, prev := range persisted.Artifacts {
+		// Re-normalize any legacy persisted local paths through current home aliases.
+		if prev.IsLocal {
+			if _, _, canon, ok := ClassifyPathWithHome(prev.Path, true, c.homeAliases, false); ok {
+				prev.CanonicalPath = canon
+				prev.Path = canon
+				prev.MachineID = ""
+				prev.ID = MakeArtifactID("", canon)
+			}
+		}
+		candidates = append(candidates, prev)
+	}
 
 	for _, td := range todos {
 		convID := strings.TrimSpace(td.Origin)
@@ -425,7 +509,6 @@ func (c *Collector) Collect(ctx context.Context, force bool) (*Catalog, error) {
 			}
 		}
 
-		// Collect explicitly registered deliverable artifacts from this Todo.
 		var todoArts []hubTodoArtifact
 		if td.GoalReview != nil {
 			todoArts = append(todoArts, td.GoalReview.Artifacts...)
@@ -445,7 +528,9 @@ func (c *Collector) Collect(ctx context.Context, force bool) (*Catalog, error) {
 			if k != "file" && k != "image" && k != "doc" {
 				continue
 			}
-			kind, extName, canon, ok := ClassifyPath(ta.Path, true)
+			mid := strings.TrimSpace(ta.MachineID)
+			local := isLocalMachine(mid)
+			kind, extName, canon, ok := classifyForMachine(ta.Path, true, local)
 			if !ok {
 				continue
 			}
@@ -460,7 +545,6 @@ func (c *Collector) Collect(ctx context.Context, force bool) (*Catalog, error) {
 			if title == "" {
 				title = filepath.Base(canon)
 			}
-			mid := strings.TrimSpace(ta.MachineID)
 			var firstSessMachine, firstSessID string
 			for _, ag := range td.Agents {
 				if ag.DismissedAt == nil && ag.SessionID != "" {
@@ -474,16 +558,17 @@ func (c *Collector) Collect(ctx context.Context, force bool) (*Catalog, error) {
 				scopeID = "agent:" + firstSessMachine + ":" + firstSessID
 				scopeTitle = todoTitle
 			}
+			cMid := canonicalMachineID(mid)
 			candidates = append(candidates, Artifact{
-				ID:                   MakeArtifactID(mid, canon),
+				ID:                   MakeArtifactID(cMid, canon),
 				Title:                title,
 				Path:                 canon,
 				CanonicalPath:        canon,
 				Kind:                 kind,
 				Extension:            extName,
-				MachineID:            mid,
+				MachineID:            cMid,
 				MachineName:          machineName(mid),
-				IsLocal:              isLocalMachine(mid),
+				IsLocal:              local,
 				ConversationID:       scopeID,
 				ConversationTitle:    scopeTitle,
 				SourceTitle:          todoTitle,
@@ -496,12 +581,12 @@ func (c *Collector) Collect(ctx context.Context, force bool) (*Catalog, error) {
 		}
 	}
 
-	// 4. Scan recent Persona conversation messages (bounded to maxConversations).
-	convScanCount := min(len(convs), c.maxConversations)
+	// 4. Scan recent Persona conversation messages (bounded to maxConvs).
+	convScanCount := min(len(convs), maxConvs)
 	for i := 0; i < convScanCount; i++ {
 		conv := convs[i]
 		reqCount.Add(1)
-		msgs, msgErr := c.source.AssistantMessages(ctx, conv.ID, defaultMsgLimit)
+		msgs, msgErr := c.source.AssistantMessages(ctx, conv.ID, msgLimit)
 		if msgErr != nil {
 			continue
 		}
@@ -509,9 +594,9 @@ func (c *Collector) Collect(ctx context.Context, force bool) (*Catalog, error) {
 			if strings.ToLower(strings.TrimSpace(msg.Role)) != "assistant" {
 				continue
 			}
-			mentions := ExtractDeliverablePaths(msg.Text)
+			mentions := ExtractDeliverablePathsForHome(msg.Text, c.homeAliases)
 			for _, m := range mentions {
-				kind, extName, canon, ok := ClassifyPath(m.Path, m.Explicit)
+				kind, extName, canon, ok := ClassifyPathWithHome(m.Path, m.Explicit, c.homeAliases, false)
 				if !ok {
 					continue
 				}
@@ -539,11 +624,28 @@ func (c *Collector) Collect(ctx context.Context, force bool) (*Catalog, error) {
 		}
 	}
 
-	// 5. Fetch active Agent sessions (1 HTTP request), then scan bounded top sessions.
+	// 5. Fetch active Agent sessions (1 HTTP request), plus archived sessions once during first-run backfill.
 	reqCount.Add(1)
 	sessions, err := c.source.Sessions(ctx)
 	if err == nil {
 		okSources++
+		if isBackfill {
+			reqCount.Add(1)
+			if archived, archErr := c.source.ArchivedSessions(ctx); archErr == nil && len(archived) > 0 {
+				seenSess := make(map[string]bool, len(sessions))
+				for _, s := range sessions {
+					seenSess[s.MachineID+"\x00"+s.SessionID] = true
+				}
+				for _, s := range archived {
+					k := s.MachineID + "\x00" + s.SessionID
+					if !seenSess[k] {
+						seenSess[k] = true
+						sessions = append(sessions, s)
+					}
+				}
+			}
+		}
+
 		sort.SliceStable(sessions, func(i, j int) bool {
 			li := sessionLinks[sessions[i].MachineID+"\x00"+sessions[i].SessionID].convID != ""
 			lj := sessionLinks[sessions[j].MachineID+"\x00"+sessions[j].SessionID].convID != ""
@@ -555,7 +657,7 @@ func (c *Collector) Collect(ctx context.Context, force bool) (*Catalog, error) {
 			return ti.After(tj)
 		})
 
-		sessScanCount := min(len(sessions), c.maxSessions)
+		sessScanCount := min(len(sessions), maxSessions)
 		for i := 0; i < sessScanCount; i++ {
 			sess := sessions[i]
 			link := sessionLinks[sess.MachineID+"\x00"+sess.SessionID]
@@ -574,32 +676,38 @@ func (c *Collector) Collect(ctx context.Context, force bool) (*Catalog, error) {
 			if scopeID == "" {
 				scopeID = "agent:" + sess.MachineID + ":" + sess.SessionID
 				scopeTitle = sessTitle
-				sourceTitle = "" // Standalone Agent session: no redundant "From:" subtitle.
+				sourceTitle = ""
 			} else if sourceTitle == "" {
 				sourceTitle = sessTitle
 			}
 
-			// Closeout artifacts directly on the session summary (zero extra requests).
+			local := isLocalMachine(sess.MachineID)
+			cMid := canonicalMachineID(sess.MachineID)
+			var ha HomeAliases
+			if local {
+				ha = c.homeAliases
+			}
+
 			if sess.Work != nil {
 				for _, wa := range sess.Work.Artifacts {
 					wk := strings.ToLower(strings.TrimSpace(wa.Kind))
 					if wk != "file" && wk != "doc" && wk != "image" {
 						continue
 					}
-					kind, extName, canon, ok := ClassifyPath(wa.Ref, true)
+					kind, extName, canon, ok := classifyForMachine(wa.Ref, true, local)
 					if !ok {
 						continue
 					}
 					candidates = append(candidates, Artifact{
-						ID:                   MakeArtifactID(sess.MachineID, canon),
+						ID:                   MakeArtifactID(cMid, canon),
 						Title:                filepath.Base(canon),
 						Path:                 canon,
 						CanonicalPath:        canon,
 						Kind:                 kind,
 						Extension:            extName,
-						MachineID:            sess.MachineID,
+						MachineID:            cMid,
 						MachineName:          machineName(sess.MachineID),
-						IsLocal:              isLocalMachine(sess.MachineID),
+						IsLocal:              local,
 						ConversationID:       scopeID,
 						ConversationTitle:    scopeTitle,
 						SourceTitle:          sourceTitle,
@@ -612,15 +720,14 @@ func (c *Collector) Collect(ctx context.Context, force bool) (*Catalog, error) {
 				}
 			}
 
-			// Bounded recent turns of this session (1 HTTP request).
 			reqCount.Add(1)
-			items, itemErr := c.source.SessionItems(ctx, sess.MachineID, sess.SessionID, defaultSessionTurns)
+			items, itemErr := c.source.SessionItems(ctx, sess.MachineID, sess.SessionID, sessionTurns)
 			if itemErr != nil {
 				continue
 			}
-			extracted := extractSessionItemDeliverables(items, sess.Cwd)
+			extracted := extractSessionItemDeliverables(items, sess.Cwd, ha)
 			for _, ex := range extracted {
-				kind, extName, canon, ok := ClassifyPath(ex.Path, ex.Explicit)
+				kind, extName, canon, ok := classifyForMachine(ex.Path, ex.Explicit, local)
 				if !ok {
 					continue
 				}
@@ -629,15 +736,15 @@ func (c *Collector) Collect(ctx context.Context, force bool) (*Catalog, error) {
 					at = sessUpdated
 				}
 				candidates = append(candidates, Artifact{
-					ID:                   MakeArtifactID(sess.MachineID, canon),
+					ID:                   MakeArtifactID(cMid, canon),
 					Title:                filepath.Base(canon),
 					Path:                 canon,
 					CanonicalPath:        canon,
 					Kind:                 kind,
 					Extension:            extName,
-					MachineID:            sess.MachineID,
+					MachineID:            cMid,
 					MachineName:          machineName(sess.MachineID),
-					IsLocal:              isLocalMachine(sess.MachineID),
+					IsLocal:              local,
 					ConversationID:       scopeID,
 					ConversationTitle:    scopeTitle,
 					SourceTitle:          sourceTitle,
@@ -653,14 +760,40 @@ func (c *Collector) Collect(ctx context.Context, force bool) (*Catalog, error) {
 		recordErr(err)
 	}
 
-	if okSources == 0 && firstErr != nil {
+	if okSources == 0 && len(persisted.Artifacts) == 0 && firstErr != nil {
 		return nil, firstErr
 	}
 
 	merged := MergeArtifacts(candidates)
+
+	var pinnedSet map[string]bool
+	if c.prefsStore != nil {
+		pinnedSet = c.prefsStore.Load(ctx).PinnedSet()
+	}
+	merged = EnforceIndexCap(merged, pinnedSet, maxPersistedArtifacts)
+
+	// Persist merged metadata index to Hub storage so older items survive turnover and restarts.
+	if c.indexStore != nil && okSources > 0 {
+		nextIdx := PersistedIndex{
+			Version:      1,
+			BackfilledAt: persisted.BackfilledAt,
+			UpdatedAt:    now.UTC(),
+			Artifacts:    merged,
+		}
+		if nextIdx.BackfilledAt.IsZero() {
+			nextIdx.BackfilledAt = now.UTC()
+		}
+		_ = c.indexStore.Save(ctx, nextIdx, pinnedSet)
+	}
+
+	// Mark missing local files cleanly without failing the list.
 	byID := make(map[string]Artifact, len(merged))
 	groupMap := make(map[string]*ConversationGroup)
-	for _, a := range merged {
+	for i := range merged {
+		if merged[i].IsLocal {
+			merged[i].Missing = LocalFileMissing(merged[i], c.homeAliases.Home)
+		}
+		a := merged[i]
 		byID[a.ID] = a
 		if a.ConversationID == "" {
 			continue
@@ -702,6 +835,7 @@ func (c *Collector) Collect(ctx context.Context, force bool) (*Catalog, error) {
 		Conversations: groups,
 		FetchedAt:     now,
 		RequestCount:  int(reqCount.Load()),
+		Backfilled:    isBackfill,
 	}
 
 	c.mu.Lock()
@@ -716,7 +850,7 @@ type sessionDeliverable struct {
 	At       time.Time
 }
 
-func extractSessionItemDeliverables(items []hubSessionItem, cwd string) []sessionDeliverable {
+func extractSessionItemDeliverables(items []hubSessionItem, cwd string, ha HomeAliases) []sessionDeliverable {
 	readOnly := make(map[string]bool)
 	written := make(map[string]bool)
 	var hasShell bool
@@ -730,7 +864,7 @@ func extractSessionItemDeliverables(items []hubSessionItem, cwd string) []sessio
 		if !strings.HasPrefix(p, "/") && !strings.HasPrefix(p, "~/") && strings.TrimSpace(cwd) != "" {
 			p = filepath.Join(cwd, p)
 		}
-		return CanonicalizePath(p)
+		return CanonicalizePathForHome(p, ha)
 	}
 
 	for _, it := range items {
@@ -779,9 +913,8 @@ func extractSessionItemDeliverables(items []hubSessionItem, cwd string) []sessio
 		if at.IsZero() {
 			at = parseTimestamp(it.CreatedAt)
 		}
-		for _, m := range ExtractDeliverablePaths(it.Text) {
+		for _, m := range ExtractDeliverablePathsForHome(it.Text, ha) {
 			if !m.Explicit && readOnly[m.Path] && !written[m.Path] && !hasShell {
-				// Purely read-only input mentioned in the reply: skip.
 				continue
 			}
 			out = append(out, sessionDeliverable{Path: m.Path, Explicit: m.Explicit, At: at})

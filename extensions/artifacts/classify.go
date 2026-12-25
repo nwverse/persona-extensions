@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"os"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -53,25 +54,88 @@ func TabOf(k ArtifactKind) TabCategory {
 	}
 }
 
+// HomeAliases holds the Hub user's lexical home directory and its symlink-resolved real home
+// directory (for example /home/alice -> /data00/home/alice) so both spellings deduplicate and
+// share the exact same allowlist checks.
+type HomeAliases struct {
+	Home     string // slash-cleaned lexical home, e.g. "/home/alice"
+	RealHome string // slash-cleaned EvalSymlinks home, e.g. "/data00/home/alice"
+}
+
+// NewHomeAliases constructs HomeAliases from homeDir (defaulting to os.UserHomeDir).
+func NewHomeAliases(homeDir string) HomeAliases {
+	homeDir = strings.TrimSpace(homeDir)
+	if homeDir == "" {
+		homeDir, _ = os.UserHomeDir()
+	}
+	if homeDir == "" {
+		return HomeAliases{}
+	}
+	abs, err := filepath.Abs(homeDir)
+	if err != nil {
+		abs = homeDir
+	}
+	lex := strings.TrimRight(filepath.ToSlash(filepath.Clean(abs)), "/")
+	realPath := lex
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil && resolved != "" {
+		realPath = strings.TrimRight(filepath.ToSlash(filepath.Clean(resolved)), "/")
+	}
+	return HomeAliases{Home: lex, RealHome: realPath}
+}
+
+// CanonicalHome returns the preferred home prefix used for deduplication.
+func (h HomeAliases) CanonicalHome() string {
+	if h.RealHome != "" {
+		return h.RealHome
+	}
+	return h.Home
+}
+
+// RelativeToHome reports whether cleanSlashPath is under ~/ or either home alias,
+// returning the relative path segments beneath the home directory.
+func (h HomeAliases) RelativeToHome(cleanSlashPath string) ([]string, bool) {
+	if strings.HasPrefix(cleanSlashPath, "~/") {
+		rest := strings.TrimPrefix(cleanSlashPath, "~/")
+		if rest == "" {
+			return nil, false
+		}
+		return strings.Split(rest, "/"), true
+	}
+	for _, prefix := range []string{h.RealHome, h.Home} {
+		if prefix == "" {
+			continue
+		}
+		if strings.HasPrefix(cleanSlashPath, prefix+"/") {
+			rest := strings.TrimPrefix(cleanSlashPath, prefix+"/")
+			if rest != "" {
+				return strings.Split(rest, "/"), true
+			}
+		}
+	}
+	return nil, false
+}
+
 // Artifact is one deduplicated deliverable produced in a Persona conversation or Agent session.
+// Only metadata is persisted in extension storage; file contents are never stored.
 type Artifact struct {
-	ID                   string
-	Title                string
-	Path                 string
-	CanonicalPath        string
-	Kind                 ArtifactKind
-	Extension            string
-	MachineID            string
-	MachineName          string
-	IsLocal              bool
-	ConversationID       string
-	ConversationTitle    string
-	SourceTitle          string // Empty when produced directly by Persona.
-	SourceSessionMachine string
-	SourceSessionID      string
-	SourceTodoID         string
-	UpdatedAt            time.Time
-	UpdateCount          int
+	ID                   string       `json:"id"`
+	Title                string       `json:"title"`
+	Path                 string       `json:"path"`
+	CanonicalPath        string       `json:"canon"`
+	Kind                 ArtifactKind `json:"kind"`
+	Extension            string       `json:"ext"`
+	MachineID            string       `json:"mid,omitempty"`
+	MachineName          string       `json:"mname,omitempty"`
+	IsLocal              bool         `json:"local,omitempty"`
+	ConversationID       string       `json:"cid,omitempty"`
+	ConversationTitle    string       `json:"ctitle,omitempty"`
+	SourceTitle          string       `json:"src,omitempty"` // Empty when produced directly by Persona.
+	SourceSessionMachine string       `json:"smid,omitempty"`
+	SourceSessionID      string       `json:"ssid,omitempty"`
+	SourceTodoID         string       `json:"tid,omitempty"`
+	UpdatedAt            time.Time    `json:"at,omitzero"`
+	UpdateCount          int          `json:"n,omitempty"`
+	Missing              bool         `json:"-"` // Computed dynamically on local disk check.
 }
 
 // MakeArtifactID builds a stable opaque identifier from computer and canonical path.
@@ -83,6 +147,12 @@ func MakeArtifactID(machineID, canonicalPath string) string {
 
 // CanonicalizePath normalizes path separators and lexical elements without touching disk.
 func CanonicalizePath(raw string) string {
+	return CanonicalizePathForHome(raw, HomeAliases{})
+}
+
+// CanonicalizePathForHome normalizes paths and maps ~/, Home, and RealHome aliases
+// (such as /home/<user> and /data00/home/<user>) to one canonical prefix for deduplication.
+func CanonicalizePathForHome(raw string, ha HomeAliases) string {
 	p := strings.TrimSpace(raw)
 	p = strings.Trim(p, "`\"'<>()")
 	p = strings.TrimRight(p, ".,;:!?)")
@@ -96,19 +166,32 @@ func CanonicalizePath(raw string) string {
 		p = p[:idx]
 	}
 	p = strings.ReplaceAll(p, "\\", "/")
+	var cleaned string
 	if strings.HasPrefix(p, "~/") {
-		cleaned := path.Clean(p[2:])
-		if cleaned == "." || strings.HasPrefix(cleaned, "..") {
+		rel := path.Clean(p[2:])
+		if rel == "." || strings.HasPrefix(rel, "..") {
 			return ""
 		}
-		return "~/" + cleaned
-	}
-	if !strings.HasPrefix(p, "/") {
-		return ""
-	}
-	cleaned := path.Clean(p)
-	if !strings.HasPrefix(cleaned, "/") || cleaned == "/" {
-		return ""
+		if canonHome := ha.CanonicalHome(); canonHome != "" {
+			cleaned = canonHome + "/" + rel
+		} else {
+			cleaned = "~/" + rel
+		}
+	} else {
+		if !strings.HasPrefix(p, "/") {
+			return ""
+		}
+		cleaned = path.Clean(p)
+		if !strings.HasPrefix(cleaned, "/") || cleaned == "/" {
+			return ""
+		}
+		if canonHome := ha.CanonicalHome(); canonHome != "" {
+			if ha.Home != "" && strings.HasPrefix(cleaned, ha.Home+"/") {
+				cleaned = canonHome + strings.TrimPrefix(cleaned, ha.Home)
+			} else if ha.RealHome != "" && strings.HasPrefix(cleaned, ha.RealHome+"/") {
+				cleaned = canonHome + strings.TrimPrefix(cleaned, ha.RealHome)
+			}
+		}
 	}
 	return cleaned
 }
@@ -218,18 +301,101 @@ func IsSensitiveName(base string) bool {
 	return false
 }
 
-// HasHiddenSegment reports whether any directory or file segment starts with a dot.
-func HasHiddenSegment(cleanSlashPath string) bool {
+// HasDisallowedHiddenSegment enforces the unified hidden-directory policy shared by both
+// artifact classification and local file preview:
+//   - All dot-prefixed segments are blocked by default.
+//   - Only these explicit deliverable locations are allowed:
+//     1. <home>/.persona/assistant/<non-hidden...> and <home>/.persona/assistant/.scratch/<non-hidden...>
+//     2. <home>/.persona/scratch/<non-hidden...>
+//     3. <non-hidden-project-dir>/.scratch/<non-hidden...>
+//   - Any other hidden directory inside those allowed locations, any other path under ~/.persona/
+//     (such as ~/.persona/hub.json or ~/.persona/data/...), or any hidden file is still blocked.
+//
+// When allowRemoteHomeHeuristic is true (used only for classifying remote-computer paths that are
+// never read from local disk), standard /home/<user> or /Users/<user> prefixes are also recognized
+// as a remote home root for .persona/assistant and .persona/scratch. Local preview always passes false.
+func HasDisallowedHiddenSegment(cleanSlashPath string, ha HomeAliases, allowRemoteHomeHeuristic bool) bool {
+	// 1. Check relative to the user's home directory first for Persona's own deliverable locations.
+	if relSegs, ok := ha.RelativeToHome(cleanSlashPath); ok && len(relSegs) > 0 && relSegs[0] == ".persona" {
+		return !isAllowedPersonaRelative(relSegs)
+	}
+	if allowRemoteHomeHeuristic {
+		if relSegs, ok := remoteHomeRelative(cleanSlashPath); ok && len(relSegs) > 0 && relSegs[0] == ".persona" {
+			return !isAllowedPersonaRelative(relSegs)
+		}
+	}
+
+	// 2. Otherwise inspect full path segments: allow at most one project-level ".scratch" directory
+	// segment inside an otherwise non-hidden path (never root "/.scratch/..." and never hidden children).
 	trimmed := strings.TrimPrefix(cleanSlashPath, "~/")
-	for _, seg := range strings.Split(trimmed, "/") {
+	trimmed = strings.TrimPrefix(trimmed, "/")
+	if trimmed == "" {
+		return true
+	}
+	segs := strings.Split(trimmed, "/")
+	scratchAllowedUsed := false
+	for i, seg := range segs {
 		if seg == "" {
 			continue
 		}
-		if strings.HasPrefix(seg, ".") {
+		if !strings.HasPrefix(seg, ".") {
+			continue
+		}
+		// Only a directory segment literally named ".scratch" with at least one non-hidden parent
+		// and not the final filename itself may be allowed, and at most once.
+		if seg == ".scratch" && i > 0 && i < len(segs)-1 && !scratchAllowedUsed {
+			scratchAllowedUsed = true
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func isAllowedPersonaRelative(relSegs []string) bool {
+	// relSegs[0] == ".persona"
+	if len(relSegs) < 3 {
+		return false
+	}
+	switch relSegs[1] {
+	case "assistant":
+		rest := relSegs[2:]
+		if rest[0] == ".scratch" {
+			if len(rest) < 2 {
+				return false
+			}
+			return !anyDotSegment(rest[1:])
+		}
+		return !anyDotSegment(rest)
+	case "scratch":
+		return !anyDotSegment(relSegs[2:])
+	default:
+		// All other locations under ~/.persona/ (hub.json, operator.json, data, logs, etc.) are blocked.
+		return false
+	}
+}
+
+func anyDotSegment(segs []string) bool {
+	for _, s := range segs {
+		if s == "" || strings.HasPrefix(s, ".") {
 			return true
 		}
 	}
 	return false
+}
+
+func remoteHomeRelative(cleanSlashPath string) ([]string, bool) {
+	trimmed := strings.TrimPrefix(cleanSlashPath, "/")
+	segs := strings.Split(trimmed, "/")
+	// /Users/<user>/.persona/... or /home/<user>/.persona/...
+	if len(segs) >= 4 && (segs[0] == "Users" || segs[0] == "home") && !strings.HasPrefix(segs[1], ".") {
+		return segs[2:], true
+	}
+	// /data00/home/<user>/.persona/...
+	if len(segs) >= 5 && !strings.HasPrefix(segs[0], ".") && segs[1] == "home" && !strings.HasPrefix(segs[2], ".") {
+		return segs[3:], true
+	}
+	return nil, false
 }
 
 // IsSystemPath reports whether a slash-normalized path points into OS system directories.
@@ -252,10 +418,14 @@ func DeliverableExt(cleanSlashPath string) string {
 	return strings.ToLower(path.Ext(lower))
 }
 
-// ClassifyPath decides whether a path is a user-facing deliverable rather than code, logs, or secrets.
-// When explicit is true (e.g. SendUserFile, Artifact tool, registered Todo artifact, or explicit `file:` line),
-// benign screenshots and text deliverables are accepted while secrets, hidden paths, and source code remain blocked.
+// ClassifyPath classifies a path using the default empty HomeAliases (recognizing ~/ and remote home roots).
 func ClassifyPath(raw string, explicit bool) (ArtifactKind, string, string, bool) {
+	return ClassifyPathWithHome(raw, explicit, HomeAliases{}, true)
+}
+
+// ClassifyPathWithHome decides whether a path is a user-facing deliverable rather than code, logs, or secrets.
+// It shares the exact same hidden-directory and credential policy as local file preview.
+func ClassifyPathWithHome(raw string, explicit bool, ha HomeAliases, allowRemoteHome bool) (ArtifactKind, string, string, bool) {
 	if strings.ContainsAny(raw, "\x00\r\n") {
 		return "", "", "", false
 	}
@@ -265,11 +435,11 @@ func ClassifyPath(raw string, explicit bool) (ArtifactKind, string, string, bool
 		return "", "", "", false
 	}
 
-	canon := CanonicalizePath(raw)
+	canon := CanonicalizePathForHome(raw, ha)
 	if canon == "" {
 		return "", "", "", false
 	}
-	if IsSystemPath(canon) || HasHiddenSegment(canon) {
+	if IsSystemPath(canon) || HasDisallowedHiddenSegment(canon, ha, allowRemoteHome) {
 		return "", "", "", false
 	}
 
@@ -284,7 +454,6 @@ func ClassifyPath(raw string, explicit bool) (ArtifactKind, string, string, bool
 	if ext == ".tar.gz" {
 		kind, ok = KindArchive, true
 	} else if ext == ".gz" {
-		// Reject raw .log.gz or non-tarball .gz files unless explicit.
 		if !explicit || strings.HasSuffix(strings.ToLower(base), ".log.gz") {
 			return "", "", "", false
 		}
@@ -299,7 +468,6 @@ func ClassifyPath(raw string, explicit bool) (ArtifactKind, string, string, bool
 	lowerBase := strings.ToLower(base)
 	lowerCanon := strings.ToLower(canon)
 
-	// Reject repo meta-docs and test files even when cited.
 	if excludedMetaDocs[lowerBase] {
 		return "", "", "", false
 	}
@@ -310,7 +478,6 @@ func ClassifyPath(raw string, explicit bool) (ArtifactKind, string, string, bool
 		return "", "", "", false
 	}
 
-	// Reject build/temp/fixture directories.
 	segs := strings.Split(strings.TrimPrefix(lowerCanon, "~/"), "/")
 	for _, seg := range segs[:max(len(segs)-1, 0)] {
 		if excludedDirSegments[seg] {
@@ -318,7 +485,6 @@ func ClassifyPath(raw string, explicit bool) (ArtifactKind, string, string, bool
 		}
 	}
 
-	// Plain .txt is noisy unless explicitly delivered and not a log file.
 	if ext == ".txt" {
 		if strings.Contains(lowerBase, "log") || strings.Contains(lowerBase, "output") || strings.Contains(lowerBase, "stdout") || strings.Contains(lowerBase, "stderr") {
 			return "", "", "", false
@@ -328,7 +494,6 @@ func ClassifyPath(raw string, explicit bool) (ArtifactKind, string, string, bool
 		}
 	}
 
-	// Filter process/verification screenshots unless explicitly delivered.
 	if kind == KindImage && !explicit {
 		for _, tok := range processScreenshotTokens {
 			if strings.Contains(lowerBase, tok) {
@@ -355,13 +520,18 @@ var (
 
 // ExtractDeliverablePaths pulls explicit and cited absolute/~ file paths from text.
 func ExtractDeliverablePaths(text string) []PathMention {
+	return ExtractDeliverablePathsForHome(text, HomeAliases{})
+}
+
+// ExtractDeliverablePathsForHome extracts file paths normalized with ha.
+func ExtractDeliverablePathsForHome(text string, ha HomeAliases) []PathMention {
 	if strings.TrimSpace(text) == "" {
 		return nil
 	}
 	seen := make(map[string]bool)
 	var out []PathMention
 	add := func(raw string, explicit bool) {
-		canon := CanonicalizePath(raw)
+		canon := CanonicalizePathForHome(raw, ha)
 		if canon == "" {
 			return
 		}
@@ -421,7 +591,6 @@ func MergeArtifacts(candidates []Artifact) []Artifact {
 		merged := prev
 		if c.UpdatedAt.After(prev.UpdatedAt) {
 			merged = c
-			// Preserve helpful metadata if missing on the newer mention.
 			if merged.SourceTitle == "" {
 				merged.SourceTitle = prev.SourceTitle
 			}
@@ -462,7 +631,9 @@ func MergeArtifacts(candidates []Artifact) []Artifact {
 			}
 		}
 		if !c.UpdatedAt.Equal(prev.UpdatedAt) {
-			merged.UpdateCount = prev.UpdateCount + 1
+			merged.UpdateCount = max(prev.UpdateCount, c.UpdateCount) + 1
+		} else {
+			merged.UpdateCount = max(prev.UpdateCount, c.UpdateCount)
 		}
 		byKey[c.ID] = merged
 	}

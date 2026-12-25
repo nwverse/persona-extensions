@@ -128,7 +128,15 @@ func (a *App) Action(ctx context.Context, r *ext.UIRequest) (*ext.ActionResult, 
 	case "hide":
 		id := strings.TrimSpace(r.Values["id"])
 		if id != "" && a.Store != nil {
-			if err := a.Store.Hide(ctx, id); err != nil {
+			var artAt time.Time
+			if a.Collector != nil {
+				if cat := a.Collector.Cached(); cat != nil {
+					if art, ok := cat.ByID[id]; ok {
+						artAt = art.UpdatedAt
+					}
+				}
+			}
+			if err := a.Store.Hide(ctx, id, artAt); err != nil {
 				toast = t.toastSaveFailed
 			} else {
 				toast = t.toastRemoved
@@ -225,7 +233,7 @@ func (a *App) renderView(ctx context.Context, r *ext.UIRequest, st pageState, is
 
 	// Detail preview mode.
 	if st.SelectedID != "" {
-		if art, ok := cat.ByID[st.SelectedID]; ok && !prefs.IsHidden(art.ID) {
+		if art, ok := cat.ByID[st.SelectedID]; ok && !prefs.IsHiddenAt(art.ID, art.UpdatedAt) {
 			return a.renderDetailView(t, now, cat, prefs, st, art)
 		}
 		st.SelectedID = ""
@@ -261,7 +269,7 @@ func (a *App) renderListView(t *texts, now time.Time, cat *Catalog, prefs Prefs,
 		if st.Scope != scopeAll && art.ConversationID != st.Scope {
 			continue
 		}
-		if prefs.IsHidden(art.ID) {
+		if prefs.IsHiddenAt(art.ID, art.UpdatedAt) {
 			hiddenCount++
 			continue
 		}
@@ -471,6 +479,9 @@ func (a *App) artifactRow(t *texts, now time.Time, art Artifact, pinned bool) wi
 	if art.UpdateCount > 1 {
 		parts = append(parts, t.updatedTag)
 	}
+	if art.Missing {
+		parts = append(parts, t.missingTag)
+	}
 
 	pinTitle := t.actionPin
 	if pinned {
@@ -518,7 +529,7 @@ func (a *App) artifactRow(t *texts, now time.Time, art Artifact, pinned bool) wi
 		Actions:  actions,
 	}
 
-	if art.IsLocal && isPreviewableRasterExt(art.Extension) {
+	if art.IsLocal && !art.Missing && isPreviewableRasterExt(art.Extension) {
 		row.Thumbnail = &wire.Thumbnail{
 			Ref:    "artifact:" + art.ID,
 			Aspect: wire.ThumbnailAspectSquare,
