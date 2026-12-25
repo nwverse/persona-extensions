@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -84,6 +85,16 @@ func (f *fakeHubSource) Todos(_ context.Context, limit, closedLimit int) ([]hubT
 		return f.todos[:maxOut], nil
 	}
 	return f.todos, nil
+}
+
+func (f *fakeHubSource) TodoPage(_ context.Context, limit int, cursor string) ([]hubTodo, string, error) {
+	f.calls.Add(1)
+	at, _ := strconv.Atoi(cursor)
+	end := min(at+limit, len(f.todos))
+	if end == len(f.todos) {
+		return f.todos[at:], "", nil
+	}
+	return f.todos[at:end], strconv.Itoa(end), nil
 }
 
 func (f *fakeHubSource) Sessions(_ context.Context) ([]hubSession, error) {

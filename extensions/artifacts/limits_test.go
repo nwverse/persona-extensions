@@ -52,9 +52,9 @@ func TestViewsStayWithinHubLimits(t *testing.T) {
 	}
 	clock := func() time.Time { return now }
 	app := &App{Collector: NewCollectorWithStores(src, NewIndexStore(newFakeStorage()), nil, dir, clock), HomeDir: dir, Now: clock}
-	list := viewJSON(t, app, pageState{})
-	if got := strings.Count(list, `"type":"row"`); got != len(paths) {
-		t.Errorf("list shows %d rows, want all %d", got, len(paths))
+	viewJSON(t, app, pageState{})
+	if got := strings.Count(viewJSON(t, app, pageState{Tab: TabImage}), `"type":"row"`); got != 150 {
+		t.Errorf("Images shows %d rows, want all 150", got)
 	}
 	for _, a := range app.Collector.Cached().Artifacts {
 		if a.Kind != KindImage {

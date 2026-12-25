@@ -13,6 +13,7 @@ It installs optionally and leaves Persona unchanged when not installed. Original
 - **Calm, deliverables-first layout**:
   - Source appears only as a quiet subtitle (`From: <task name>`) for dispatched Agents; deliverables produced directly by Persona omit the source line.
   - Lists with 8 or fewer items stay uncluttered without search or category tabs. Longer lists reveal search and type filters (`All`, `Docs`, `Tables`, `Images`, `Web`, `Other`) and automatically fold items older than 7 days by month.
+  - Three or more images of one task or session fold into one row, "<source> · N images", dated as the newest; it opens to all of them. Pinned images stay in Pinned, and the Images tab and a search list every image.
   - Pin important deliverables or remove noisy items from the list via the `⋯` menu. Removing an item hides it across routine re-scans and only lets it reappear if the file is updated again later (or when you click **Restore all**). Preferences sync across devices via the extension's own Hub storage without touching original files.
 - **Persistent incremental index for long conversations**:
   - Discovered artifact metadata (never file contents) is incrementally stored in the extension's own Hub storage (`index` key), so older deliverables stay visible after scrolling past the latest 40 messages or after an extension restart.
@@ -51,7 +52,7 @@ Artifacts never scans your entire history on every refresh:
 
 - **In-memory cache**: Results are cached for 45 seconds (`0` Hub requests on cache hit). Subscribed events (`agent.finished`, `todo.changed`) immediately invalidate the cache and push `ui.invalidate` to open views.
 - **One-time first-run backfill**: On first use (before `backfilled_at` is recorded in `index`), Artifacts performs one bounded historical sweep across up to `16` recent Persona conversations (up to `100` messages each), `40` open + `40` closed tasks, and up to `20` active/archived Agent sessions (`3` turns each) — at most **41 lightweight requests** once.
-- **One conversation**: The panel beside a conversation reads only that conversation (its latest 100 messages, up to 200 open and 200 closed tasks) and the 12 most recent sessions it dispatched, and once after a start up to 40 — at most **18 requests**, that once **46**, six at a time, cached for 45 seconds. It is shown whole even when the index only has room for newer files.
+- **One conversation**: The panel beside a conversation reads only that conversation (its latest 100 messages, up to 200 open and 200 closed tasks) and the 12 most recent sessions it dispatched — at most **18 requests**, six at a time, cached for 45 seconds. Behind the page it then goes back to the oldest Agent over every task (up to 4,000), 40 sessions at a time and up to 320 per pass, skipping those already read. Until that is done, or while a session cannot be read (its computer is offline), the panel says files may be missing. It is shown whole even when the index only has room for newer files.
 - **Known files first**: A page opens on what is already known and reads the hub behind it; it redraws when that is done. A conversation nothing is known of waits up to 3 seconds, then says it is still looking.
 - **Routine incremental refresh**:
   - `1` request for computers (`GET /api/v1/machines`)

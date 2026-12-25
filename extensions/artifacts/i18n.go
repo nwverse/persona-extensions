@@ -65,6 +65,9 @@ type texts struct {
 	emptyDetail       string
 	emptyHereTitle    string
 	reading           string
+	notWhole          string
+	pictureGroup      string // %s -> source, %d -> count
+	pictureCount      string // %d -> count
 	emptyHereDetail   string
 	emptyFilterTitle  string
 	emptyFilterDetail string
@@ -154,6 +157,9 @@ var zhHansTexts = &texts{
 	emptyDetail:       "对话或派出任务生成文档、表格、图片、报告等成品后，会自动出现在这里。",
 	emptyHereTitle:    "这个会话还没有成品",
 	reading:           "正在查找这里的成品…",
+	notWhole:          "更早的 Agent 还没有全部读完，这里可能有遗漏。",
+	pictureGroup:      "%s · %d 张图片",
+	pictureCount:      "%d 张",
 	emptyHereDetail:   "这个会话做出的文档、表格、图片等文件会出现在这里。要看别的会话，可以在上方切到「全部会话」。",
 	emptyFilterTitle:  "没有符合条件的成品",
 	emptyFilterDetail: "换个关键词或切换类型试试。",
@@ -245,6 +251,9 @@ var enTexts = &texts{
 	emptyDetail:       "Documents, spreadsheets, images, and reports created in your conversations or tasks will show up here.",
 	emptyHereTitle:    "Nothing made here yet",
 	reading:           "Looking for files…",
+	notWhole:          "Older Agents have not all been read yet, so some files may be missing here.",
+	pictureGroup:      "%s · %d images",
+	pictureCount:      "%d images",
 	emptyHereDetail:   "Documents, spreadsheets, images and other files made in this conversation show up here. To see other conversations, choose All conversations above.",
 	emptyFilterTitle:  "No matching artifacts",
 	emptyFilterDetail: "Try a different keyword or category.",
@@ -336,6 +345,9 @@ var jaTexts = &texts{
 	emptyDetail:       "会話やタスクで作成したドキュメント、表、画像、レポートなどがここに集まります。",
 	emptyHereTitle:    "この会話の成果物はまだありません",
 	reading:           "成果物を探しています…",
+	notWhole:          "以前の Agent をまだすべて読み込めていないため、一部が表示されていない場合があります。",
+	pictureGroup:      "%s · 画像 %d 件",
+	pictureCount:      "%d 件",
 	emptyHereDetail:   "この会話で作られたドキュメントや表、画像などがここに表示されます。ほかの会話は上の「すべての会話」から選べます。",
 	emptyFilterTitle:  "一致する成果物がありません",
 	emptyFilterDetail: "別のキーワードや種類を試してください。",

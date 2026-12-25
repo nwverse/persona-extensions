@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -30,6 +31,8 @@ type pageState struct {
 	Query      string      `json:"q,omitempty"`
 	Tab        TabCategory `json:"tab,omitempty"`
 	SelectedID string      `json:"selected_id,omitempty"`
+	// Group is the folded pictures of one source being shown (pictureGroup.ID).
+	Group string `json:"group,omitempty"`
 }
 
 // App serves both the cross-session nav_page ("all") and the web side_panel ("panel")
@@ -104,6 +107,7 @@ func (a *App) Action(ctx context.Context, r *ext.UIRequest) (*ext.ActionResult, 
 		if scope := strings.TrimSpace(r.Values["scope"]); scope != "" {
 			st.Scope = scope
 			st.SelectedID = ""
+			st.Group = ""
 		}
 	case "tab":
 		if tab := TabCategory(strings.TrimSpace(r.Values["tab"])); tab != "" {
@@ -113,8 +117,14 @@ func (a *App) Action(ctx context.Context, r *ext.UIRequest) (*ext.ActionResult, 
 		if id := strings.TrimSpace(r.Values["id"]); id != "" {
 			st.SelectedID = id
 		}
+	case "group":
+		st.Group = strings.TrimSpace(r.Values["id"])
 	case "back":
-		st.SelectedID = ""
+		if st.SelectedID != "" {
+			st.SelectedID = ""
+		} else {
+			st.Group = ""
+		}
 	case "pin":
 		id := strings.TrimSpace(r.Values["id"])
 		if id != "" && a.Store != nil {
@@ -257,6 +267,9 @@ func (a *App) renderView(ctx context.Context, r *ext.UIRequest, st pageState, is
 	}
 
 	v := a.renderListView(t, now, cat, prefs, st, focus)
+	if st.Scope == focus.Scope() && !a.Collector.ReadWhole(focus) && st.Group == "" {
+		v.Sections = append(v.Sections, wire.Section{Key: "not_whole", Items: []wire.Component{{Type: wire.ComponentText, Text: t.notWhole, Style: "caption"}}})
+	}
 	if !done {
 		// Files already found stay; an empty list says it is still looking.
 		loading := wire.Section{Key: "reading", Items: []wire.Component{{Type: wire.ComponentLoading, Text: t.reading}}}
@@ -370,6 +383,9 @@ func (a *App) renderListView(t *texts, now time.Time, cat *Catalog, prefs Prefs,
 	qLower := strings.ToLower(strings.TrimSpace(st.Query))
 	var visible []Artifact
 	for _, art := range scoped {
+		if st.Group != "" && (art.Kind != KindImage || pictureSource(art) != st.Group || prefs.IsPinned(art.ID)) {
+			continue
+		}
 		if st.Tab != TabAll && TabOf(art.Kind) != st.Tab {
 			continue
 		}
@@ -379,6 +395,14 @@ func (a *App) renderListView(t *texts, now time.Time, cat *Catalog, prefs Prefs,
 		visible = append(visible, art)
 	}
 
+	if st.Group != "" && len(visible) == 0 {
+		// Its last picture was pinned, removed or restored elsewhere: back to the whole list.
+		st.Group = ""
+		return a.renderListView(t, now, cat, prefs, st, focus)
+	}
+	if st.Group != "" {
+		return a.renderGroupView(t, now, visible, st)
+	}
 	if len(visible) == 0 {
 		emptyTitle, emptyDetail := t.emptyTitle, t.emptyDetail
 		if focus.ID != "" && st.Scope == focus.Scope() {
@@ -422,12 +446,21 @@ func (a *App) renderListView(t *texts, now time.Time, cat *Catalog, prefs Prefs,
 		}
 	}
 
+	pinned = pinned[:min(len(pinned), rowsMost)]
+	// Several pictures of one source are one row; a search and the type tabs list each.
+	entries := make([]listEntry, 0, len(unpinned))
+	if st.Tab == TabAll && qLower == "" {
+		entries = foldPictures(unpinned)
+	} else {
+		for _, art := range unpinned {
+			entries = append(entries, listEntry{Artifact: art})
+		}
+	}
 	// The hub takes at most 300 items on a page; the rest are found by searching or by type.
 	cut := false
-	if room := max(rowsMost-len(pinned), 0); len(unpinned) > room {
-		unpinned, cut = unpinned[:room], true
+	if room := max(rowsMost-len(pinned), 0); len(entries) > room {
+		entries, cut = entries[:room], true
 	}
-	pinned = pinned[:min(len(pinned), rowsMost)]
 
 	var sections []wire.Section
 	if len(pinned) > 0 {
@@ -446,16 +479,16 @@ func (a *App) renderListView(t *texts, now time.Time, cat *Catalog, prefs Prefs,
 	foldEarlier := len(scoped) > searchFilterThreshold
 	cutoff := now.Add(-recentWindow)
 
-	var recent []Artifact
+	var recent []listEntry
 	type monthBucket struct {
 		key   string
 		title string
-		items []Artifact
+		items []listEntry
 	}
 	var buckets []*monthBucket
 	bucketMap := make(map[string]*monthBucket)
 
-	for _, art := range unpinned {
+	for _, art := range entries {
 		if !foldEarlier || art.UpdatedAt.IsZero() || !art.UpdatedAt.Before(cutoff) {
 			recent = append(recent, art)
 			continue
@@ -476,8 +509,8 @@ func (a *App) renderListView(t *texts, now time.Time, cat *Catalog, prefs Prefs,
 
 	if len(recent) > 0 {
 		items := make([]wire.Component, 0, len(recent))
-		for _, art := range recent {
-			items = append(items, a.artifactRow(t, now, art, false))
+		for _, entry := range recent {
+			items = append(items, a.entryRow(t, now, entry))
 		}
 		secTitle := ""
 		if len(pinned) > 0 || len(buckets) > 0 {
@@ -492,12 +525,14 @@ func (a *App) renderListView(t *texts, now time.Time, cat *Catalog, prefs Prefs,
 
 	for _, b := range buckets {
 		items := make([]wire.Component, 0, len(b.items))
-		for _, art := range b.items {
-			items = append(items, a.artifactRow(t, now, art, false))
+		files := 0
+		for _, entry := range b.items {
+			items = append(items, a.entryRow(t, now, entry))
+			files += max(len(entry.Pictures), 1)
 		}
 		sections = append(sections, wire.Section{
 			Key:         "earlier_" + b.key,
-			Title:       fmt.Sprintf("%s (%d)", b.title, len(items)),
+			Title:       fmt.Sprintf("%s (%d)", b.title, files),
 			Collapsible: wire.SectionFoldFlagTrue,
 			Collapsed:   wire.SectionFoldFlagTrue,
 			Items:       items,
@@ -536,6 +571,97 @@ func fitRowLimits(sections []wire.Section) {
 			}
 		}
 	}
+}
+
+// listEntry is one row of the list: a file, or the pictures of one source folded into one, dated as the newest.
+type listEntry struct {
+	Artifact
+	Pictures []Artifact
+}
+
+// foldFrom is how many pictures of one source fold into a row.
+const foldFrom = 3
+
+// pictureSource names what made a picture: the task, else the Agent session, else the conversation. It is opaque, as
+// an artifact's ID is.
+func pictureSource(art Artifact) string {
+	source := "chat\x00" + art.ConversationID
+	switch {
+	case art.SourceTodoID != "":
+		source = "task\x00" + art.SourceTodoID
+	case art.SourceSessionID != "":
+		source = "session\x00" + art.SourceSessionMachine + "\x00" + art.SourceSessionID
+	}
+	return MakeArtifactID("pictures", source)
+}
+
+// foldPictures keeps the order of items, newest first: a group stands where its newest picture was.
+func foldPictures(items []Artifact) []listEntry {
+	groups := map[string][]Artifact{}
+	for _, art := range items {
+		if art.Kind == KindImage {
+			source := pictureSource(art)
+			groups[source] = append(groups[source], art)
+		}
+	}
+	out := make([]listEntry, 0, len(items))
+	for _, art := range items {
+		if art.Kind != KindImage {
+			out = append(out, listEntry{Artifact: art})
+			continue
+		}
+		switch group := groups[pictureSource(art)]; {
+		case len(group) < foldFrom:
+			out = append(out, listEntry{Artifact: art})
+		case group[0].ID == art.ID:
+			out = append(out, listEntry{Artifact: art, Pictures: group})
+		}
+	}
+	return out
+}
+
+func (t *texts) pictureGroupName(art Artifact) string {
+	name := cmp.Or(strings.TrimSpace(art.SourceTitle), strings.TrimSpace(art.ConversationTitle), t.previewSelf)
+	return truncateRunes(name, 44)
+}
+
+func (a *App) entryRow(t *texts, now time.Time, entry listEntry) wire.Component {
+	if len(entry.Pictures) == 0 {
+		return a.artifactRow(t, now, entry.Artifact, false)
+	}
+	source := pictureSource(entry.Artifact)
+	row := wire.Component{
+		Type:     wire.ComponentRow,
+		Key:      source,
+		Title:    fmt.Sprintf(t.pictureGroup, t.pictureGroupName(entry.Artifact), len(entry.Pictures)),
+		Subtitle: t.relativeTime(now, entry.UpdatedAt),
+		// The badge keeps the count in sight where a phone cuts the title.
+		Badge:  &wire.Badge{Text: fmt.Sprintf(t.pictureCount, len(entry.Pictures)), Color: kindColor(KindImage)},
+		Action: &wire.Action{ID: "group", Values: map[string]string{"id": source}},
+		Icon:   kindIcon(KindImage), IconColor: kindColor(KindImage),
+	}
+	for _, art := range entry.Pictures {
+		if art.IsLocal && !art.Missing && !art.Unreadable && isPreviewableRasterExt(art.Extension) {
+			row.Thumbnail, row.Icon, row.IconColor = &wire.Thumbnail{Ref: "artifact:" + art.ID, Aspect: wire.ThumbnailAspectSquare}, "", ""
+			break
+		}
+	}
+	return row
+}
+
+// renderGroupView is a folded row opened: every picture of the source, with the usual rows.
+func (a *App) renderGroupView(t *texts, now time.Time, pictures []Artifact, st pageState) *wire.View {
+	name, count := t.pictureGroupName(pictures[0]), len(pictures)
+	items := make([]wire.Component, 0, len(pictures))
+	for _, art := range pictures[:min(count, rowsMost)] {
+		items = append(items, a.artifactRow(t, now, art, false))
+	}
+	sections := []wire.Section{
+		{Key: "nav", Items: []wire.Component{{Type: wire.ComponentButton, Title: t.back, Action: &wire.Action{ID: "back"}}}},
+		{Key: "pictures", Title: fmt.Sprintf(t.pictureGroup, name, count), Items: items},
+	}
+	fitRowLimits(sections)
+	return &wire.View{Title: name, State: ext.EncodeState(st), RefreshAfter: 60, Sections: sections}
 }
 
 func (a *App) artifactRow(t *texts, now time.Time, art Artifact, pinned bool) wire.Component {

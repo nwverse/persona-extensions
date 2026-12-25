@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -41,15 +42,19 @@ const (
 	backfillSessionTurns     = 3
 	backfillMsgLimit         = 100
 
-	// Bounds of reading one conversation for the panel beside it (at most 6 + 12 requests, and once 6 + 40).
+	// Bounds of reading one conversation for the panel beside it (at most 6 + 12 requests; readOlder).
 	focusMaxTodos = 200
 	focusMsgLimit = 100
-	// After its first reading in this process, a conversation is read once more, back to its older Agents.
-	focusFirstSessions = 40
+	// After its first reading a conversation is read back to its oldest Agent, a batch of sessions at a time, over
+	// every task the hub lists. What these bounds leave out is said on the page.
+	olderSessionsBatch = 40
+	olderBatchesMost   = 8
+	olderTodoPagesMost = 20
+	olderAgain         = 10 * time.Minute
 
 	maxConcurrentReads    = 6
 	maxKnownArtifacts     = 3000
-	backgroundRefreshMost = 2 * time.Minute
+	backgroundRefreshMost = 5 * time.Minute
 	firstWaitMost         = 3 * time.Second
 
 	defaultCacheTTL      = 45 * time.Second
@@ -100,6 +105,9 @@ type hubTodoAgent struct {
 	LinkedAt    time.Time  `json:"linked_at"`
 	DismissedAt *time.Time `json:"dismissed_at,omitempty"`
 }
+
+// errGone is a session or page the hub no longer has: there is nothing more to read there.
+var errGone = errors.New("no longer on the hub")
 
 type hubTodo struct {
 	ID         string         `json:"id"`
@@ -155,6 +163,8 @@ type hubSessionItem struct {
 type hubSource interface {
 	Machines(ctx context.Context) ([]hubMachine, error)
 	Todos(ctx context.Context, limit, closedLimit int) ([]hubTodo, error)
+	// TodoPage is one page of every task, newest first; next is "" on the last one.
+	TodoPage(ctx context.Context, limit int, cursor string) (page []hubTodo, next string, err error)
 	Sessions(ctx context.Context) ([]hubSession, error)
 	ArchivedSessions(ctx context.Context) ([]hubSession, error)
 	SessionItems(ctx context.Context, machineID, sessionID string, turns int) ([]hubSessionItem, error)
@@ -198,6 +208,9 @@ func (s *realHubSource) getJSON(ctx context.Context, path string, out any) error
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
 	}()
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+		return fmt.Errorf("GET %s: %w", path, errGone)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("GET %s: HTTP %d", path, resp.StatusCode)
 	}
@@ -236,6 +249,25 @@ func (s *realHubSource) Todos(ctx context.Context, limit, closedLimit int) ([]hu
 		return nil, err
 	}
 	return out.Todos, nil
+}
+
+func (s *realHubSource) TodoPage(ctx context.Context, limit int, cursor string) ([]hubTodo, string, error) {
+	q := url.Values{"limit": {fmt.Sprintf("%d", limit)}}
+	if cursor != "" {
+		q.Set("cursor", cursor)
+	}
+	var out struct {
+		Todos      []hubTodo `json:"todos"`
+		NextCursor string    `json:"next_cursor"`
+		HasMore    bool      `json:"has_more"`
+	}
+	if err := s.getJSON(ctx, "/api/v1/todos?"+q.Encode(), &out); err != nil {
+		return nil, "", err
+	}
+	if !out.HasMore {
+		out.NextCursor = ""
+	}
+	return out.Todos, out.NextCursor, nil
 }
 
 func (s *realHubSource) Sessions(ctx context.Context) ([]hubSession, error) {
@@ -312,10 +344,23 @@ type Collector struct {
 	// read is the scopes read at least once in this process, refreshing those being read in the background.
 	read       map[string]bool
 	refreshing map[string][]chan error
+	// older is how far each conversation has been read back to its oldest Agent.
+	older map[string]*olderReading
 	// changed is told once a background refresh has a new catalog.
 	changed func()
 	// firstWait is how long a page waits for a scope nothing is known of.
 	firstWait time.Duration
+}
+
+// olderReading is one conversation's way back: the sessions read (and when each was last updated then), whether that
+// was all of them, and when it was last tried.
+type olderReading struct {
+	seen map[string]string
+	left int
+	done bool
+	// failed are the sessions that could not be read (a computer offline); they are tried again the next time.
+	failed map[string]bool
+	at     time.Time
 }
 
 // start runs f as soon as a slot is free and returns how to wait for its answer.
@@ -422,10 +467,13 @@ func (c *Collector) Collect(ctx context.Context, force bool) (*Catalog, error) {
 // the panel beside it neither waits for nor depends on the sweep of recent conversations. Every catalog also holds what
 // the index knew already.
 func (c *Collector) CollectFor(ctx context.Context, focus Focus, force bool) (*Catalog, error) {
-	return c.collect(ctx, focus, force, c.maxSessions)
+	return c.collect(ctx, focus, force, nil)
 }
 
-func (c *Collector) collect(ctx context.Context, focus Focus, force bool, maxSessions int) (*Catalog, error) {
+// collect reads focus; with older it reads the next batch of the conversation's sessions not in older.seen instead of
+// its most recent ones, and sets what is left.
+func (c *Collector) collect(ctx context.Context, focus Focus, force bool, older *olderReading) (*Catalog, error) {
+	maxSessions := c.maxSessions
 	now := c.now()
 	scope := focus.Scope()
 	focused := scope != ""
@@ -485,7 +533,26 @@ func (c *Collector) collect(ctx context.Context, focus Focus, force bool, maxSes
 	convsOf := start(slots, func() ([]wire.AssistantConversation, error) {
 		return c.source.AssistantConversations(ctx, listConvsLimit)
 	})
-	todosOf := start(slots, func() ([]hubTodo, error) { return c.source.Todos(ctx, todosOpen, todosClosed) })
+	allTodos := true
+	todosOf := start(slots, func() ([]hubTodo, error) {
+		if older == nil {
+			return c.source.Todos(ctx, todosOpen, todosClosed)
+		}
+		var all []hubTodo
+		cursor := ""
+		for range olderTodoPagesMost {
+			page, next, err := c.source.TodoPage(ctx, focusMaxTodos, cursor)
+			if err != nil {
+				return nil, err
+			}
+			if all = append(all, page...); next == "" {
+				return all, nil
+			}
+			cursor = next
+		}
+		allTodos = false
+		return all, nil
+	})
 	sessionsOf := start(slots, func() ([]hubSession, error) { return c.source.Sessions(ctx) })
 	archivedOf := func() ([]hubSession, error) { return nil, nil }
 	if isBackfill || focused {
@@ -784,6 +851,30 @@ func (c *Collector) collect(ctx context.Context, focus Focus, force bool, maxSes
 				return sessionLinks[s.MachineID+"\x00"+s.SessionID].convID != focus.ID
 			})
 		}
+		if older != nil {
+			// A dispatched session the lists no longer hold can still be read.
+			listed := map[string]bool{}
+			for _, s := range sessions {
+				listed[s.MachineID+"\x00"+s.SessionID] = true
+			}
+			for _, td := range todos {
+				if strings.TrimSpace(td.Origin) != focus.ID {
+					continue
+				}
+				for _, ag := range td.Agents {
+					key := ag.MachineID + "\x00" + ag.SessionID
+					if ag.DismissedAt == nil && ag.MachineID != "" && ag.SessionID != "" && !listed[key] {
+						listed[key] = true
+						sessions = append(sessions, hubSession{MachineID: ag.MachineID, SessionID: ag.SessionID, Title: ag.Title, Cwd: ag.Cwd, UpdatedAt: ag.LinkedAt.Format(time.RFC3339)})
+					}
+				}
+			}
+			sessions = slices.DeleteFunc(sessions, func(s hubSession) bool {
+				at, ok := older.seen[s.MachineID+"\x00"+s.SessionID]
+				return ok && at == s.UpdatedAt
+			})
+			maxSessions = olderSessionsBatch
+		}
 		sort.SliceStable(sessions, func(i, j int) bool {
 			li := sessionLinks[sessions[i].MachineID+"\x00"+sessions[i].SessionID].convID != ""
 			lj := sessionLinks[sessions[j].MachineID+"\x00"+sessions[j].SessionID].convID != ""
@@ -796,6 +887,13 @@ func (c *Collector) collect(ctx context.Context, focus Focus, force bool, maxSes
 		})
 
 		sessScanCount := min(len(sessions), maxSessions)
+		if older != nil {
+			older.left = len(sessions) - sessScanCount
+			older.done = older.left == 0 && allTodos
+			for _, s := range sessions[:sessScanCount] {
+				older.seen[s.MachineID+"\x00"+s.SessionID] = s.UpdatedAt
+			}
+		}
 		itemsOf := make([]func() ([]hubSessionItem, error), sessScanCount)
 		for i, sess := range sessions[:sessScanCount] {
 			reqCount.Add(1)
@@ -867,6 +965,9 @@ func (c *Collector) collect(ctx context.Context, focus Focus, force bool, maxSes
 
 			items, itemErr := itemsOf[i]()
 			if itemErr != nil {
+				if older != nil && !errors.Is(itemErr, errGone) {
+					older.failed[sess.MachineID+"\x00"+sess.SessionID] = true
+				}
 				continue
 			}
 			extracted := extractSessionItemDeliverables(items, sess.Cwd, ha)
@@ -1081,7 +1182,6 @@ func (c *Collector) refresh(focus Focus, changed func()) <-chan error {
 		c.refreshing = map[string][]chan error{}
 	}
 	c.refreshing[scope] = []chan error{result}
-	deep := scope != "" && !c.read[scope]
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), backgroundRefreshMost)
 		defer cancel()
@@ -1093,15 +1193,65 @@ func (c *Collector) refresh(focus Focus, changed func()) <-chan error {
 		for _, w := range waiting {
 			w <- err
 		}
-		if err == nil && deep {
-			changed()
-			_, err = c.collect(ctx, focus, true, focusFirstSessions)
-		}
 		if err == nil {
 			changed()
+			if focus.MachineID == "" && focus.ID != "" {
+				c.readOlder(ctx, focus, changed)
+			}
 		}
 	}()
 	return result
+}
+
+// readOlder reads the conversation back to its oldest Agent, telling changed after each batch. Sessions already read
+// and unchanged are left out; one that could not be read is tried again later.
+func (c *Collector) readOlder(ctx context.Context, focus Focus, changed func()) {
+	scope := focus.Scope()
+	c.mu.Lock()
+	was := c.older[scope]
+	if was != nil && c.now().Sub(was.at) < olderAgain {
+		c.mu.Unlock()
+		return
+	}
+	reading := &olderReading{seen: map[string]string{}, failed: map[string]bool{}, at: c.now()}
+	if was != nil {
+		for key, at := range was.seen {
+			if !was.failed[key] {
+				reading.seen[key] = at
+			}
+		}
+	}
+	if c.older == nil {
+		c.older = map[string]*olderReading{}
+	}
+	c.older[scope] = reading
+	c.mu.Unlock()
+
+	for range olderBatchesMost {
+		next := &olderReading{seen: maps.Clone(reading.seen), failed: maps.Clone(reading.failed), at: reading.at}
+		if _, err := c.collect(ctx, focus, true, next); err != nil {
+			return
+		}
+		reading = next
+		c.mu.Lock()
+		c.older[scope] = reading
+		c.mu.Unlock()
+		changed()
+		if reading.left == 0 {
+			return
+		}
+	}
+}
+
+// ReadWhole reports whether focus has been read back to its oldest Agent; an Agent's own session always is.
+func (c *Collector) ReadWhole(focus Focus) bool {
+	if focus.ID == "" || focus.MachineID != "" || c.changed == nil {
+		return true
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	o := c.older[focus.Scope()]
+	return o != nil && o.done && len(o.failed) == 0
 }
 
 type sessionDeliverable struct {
