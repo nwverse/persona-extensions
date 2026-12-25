@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -42,9 +41,16 @@ const (
 	backfillSessionTurns     = 3
 	backfillMsgLimit         = 100
 
-	// Bounds of reading one conversation for the panel beside it (at most 5 + 12 requests).
-	focusMaxTodos = 100
+	// Bounds of reading one conversation for the panel beside it (at most 6 + 12 requests, and once 6 + 40).
+	focusMaxTodos = 200
 	focusMsgLimit = 100
+	// After its first reading in this process, a conversation is read once more, back to its older Agents.
+	focusFirstSessions = 40
+
+	maxConcurrentReads    = 6
+	maxKnownArtifacts     = 3000
+	backgroundRefreshMost = 2 * time.Minute
+	firstWaitMost         = 3 * time.Second
 
 	defaultCacheTTL      = 45 * time.Second
 	maxHTTPResponseBytes = 8 << 20
@@ -303,6 +309,27 @@ type Collector struct {
 	cache *Catalog
 	// scanned is when each scope was last read: "" every conversation, else a Focus scope.
 	scanned map[string]time.Time
+	// read is the scopes read at least once in this process, refreshing those being read in the background.
+	read       map[string]bool
+	refreshing map[string][]chan error
+	// changed is told once a background refresh has a new catalog.
+	changed func()
+	// firstWait is how long a page waits for a scope nothing is known of.
+	firstWait time.Duration
+}
+
+// start runs f as soon as a slot is free and returns how to wait for its answer.
+func start[T any](slots chan struct{}, f func() (T, error)) func() (T, error) {
+	var v T
+	var err error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		slots <- struct{}{}
+		defer func() { <-slots }()
+		v, err = f()
+	}()
+	return func() (T, error) { <-done; return v, err }
 }
 
 // Focus is the one conversation a panel is shown beside: a Persona conversation, or an Agent session.
@@ -351,6 +378,7 @@ func NewCollectorWithStores(source hubSource, indexStore *IndexStore, prefsStore
 		cacheTTL:         defaultCacheTTL,
 		maxConversations: defaultMaxConversations,
 		maxSessions:      defaultMaxSessions,
+		firstWait:        firstWaitMost,
 	}
 }
 
@@ -368,6 +396,22 @@ func (c *Collector) Cached() *Catalog {
 	return c.cache
 }
 
+// Remember puts a file the user pinned in the index if it had no room for it (an old conversation is shown whole, the
+// index is not), so the pin outlasts a restart.
+func (c *Collector) Remember(ctx context.Context, id string) {
+	cat := c.Cached()
+	if cat == nil || c.indexStore == nil || c.prefsStore == nil {
+		return
+	}
+	art, ok := cat.ByID[id]
+	index := c.indexStore.Load(ctx)
+	if !ok || slices.ContainsFunc(index.Artifacts, func(a Artifact) bool { return a.ID == id }) {
+		return
+	}
+	index.Artifacts = MergeArtifacts(append(index.Artifacts, art))
+	_ = c.indexStore.Save(ctx, index, c.prefsStore.Load(ctx).PinnedSet())
+}
+
 // Collect returns a cached catalog when fresh, or performs one bounded refresh (with a one-time
 // bounded backfill on first run) merged with the persistent artifact index.
 func (c *Collector) Collect(ctx context.Context, force bool) (*Catalog, error) {
@@ -378,6 +422,10 @@ func (c *Collector) Collect(ctx context.Context, force bool) (*Catalog, error) {
 // the panel beside it neither waits for nor depends on the sweep of recent conversations. Every catalog also holds what
 // the index knew already.
 func (c *Collector) CollectFor(ctx context.Context, focus Focus, force bool) (*Catalog, error) {
+	return c.collect(ctx, focus, force, c.maxSessions)
+}
+
+func (c *Collector) collect(ctx context.Context, focus Focus, force bool, maxSessions int) (*Catalog, error) {
 	now := c.now()
 	scope := focus.Scope()
 	focused := scope != ""
@@ -387,6 +435,7 @@ func (c *Collector) CollectFor(ctx context.Context, focus Focus, force bool) (*C
 		c.mu.Unlock()
 		return cat, nil
 	}
+	before := c.cache
 	c.mu.Unlock()
 
 	if c.source == nil {
@@ -405,7 +454,6 @@ func (c *Collector) CollectFor(ctx context.Context, focus Focus, force bool) (*C
 	msgLimit := defaultMsgLimit
 	todosOpen := defaultMaxTodosOpen
 	todosClosed := defaultMaxTodosClosed
-	maxSessions := c.maxSessions
 	sessionTurns := defaultSessionTurns
 	if isBackfill {
 		listConvsLimit = backfillListConvsLimit
@@ -431,9 +479,23 @@ func (c *Collector) CollectFor(ctx context.Context, focus Focus, force bool) (*C
 		}
 	}
 
+	// The lists do not depend on each other: ask for them together, a few requests at a time.
+	slots := make(chan struct{}, maxConcurrentReads)
+	machinesOf := start(slots, func() ([]hubMachine, error) { return c.source.Machines(ctx) })
+	convsOf := start(slots, func() ([]wire.AssistantConversation, error) {
+		return c.source.AssistantConversations(ctx, listConvsLimit)
+	})
+	todosOf := start(slots, func() ([]hubTodo, error) { return c.source.Todos(ctx, todosOpen, todosClosed) })
+	sessionsOf := start(slots, func() ([]hubSession, error) { return c.source.Sessions(ctx) })
+	archivedOf := func() ([]hubSession, error) { return nil, nil }
+	if isBackfill || focused {
+		reqCount.Add(1)
+		archivedOf = start(slots, func() ([]hubSession, error) { return c.source.ArchivedSessions(ctx) })
+	}
+
 	// 1. Fetch computers (1 request) to resolve human-friendly names & local Hub host.
 	reqCount.Add(1)
-	machines, err := c.source.Machines(ctx)
+	machines, err := machinesOf()
 	machineByID := make(map[string]hubMachine, len(machines))
 	if err == nil {
 		okSources++
@@ -490,7 +552,7 @@ func (c *Collector) CollectFor(ctx context.Context, focus Focus, force bool) (*C
 
 	// 2. Fetch recent Persona conversations (1 RPC).
 	reqCount.Add(1)
-	convs, err := c.source.AssistantConversations(ctx, listConvsLimit)
+	convs, err := convsOf()
 	convTitleByID := make(map[string]string, len(convs))
 	if err == nil {
 		okSources++
@@ -507,7 +569,7 @@ func (c *Collector) CollectFor(ctx context.Context, focus Focus, force bool) (*C
 
 	// 3. Fetch bounded recent Todos (1 HTTP request).
 	reqCount.Add(1)
-	todos, err := c.source.Todos(ctx, todosOpen, todosClosed)
+	todos, err := todosOf()
 	if err == nil {
 		okSources++
 	} else {
@@ -539,6 +601,10 @@ func (c *Collector) CollectFor(ctx context.Context, focus Focus, force bool) (*C
 			}
 		}
 		candidates = append(candidates, prev)
+	}
+	if before != nil {
+		// What the index had no room for, of any conversation read since the start.
+		candidates = append(candidates, before.Artifacts...)
 	}
 
 	for _, td := range todos {
@@ -643,10 +709,14 @@ func (c *Collector) CollectFor(ctx context.Context, focus Focus, force bool) (*C
 		}
 	}
 	convScanCount := min(len(convs), maxConvs)
+	messagesOf := make([]func() ([]wire.AssistantMessage, error), convScanCount)
+	for i, conv := range convs[:convScanCount] {
+		reqCount.Add(1)
+		messagesOf[i] = start(slots, func() ([]wire.AssistantMessage, error) { return c.source.AssistantMessages(ctx, conv.ID, msgLimit) })
+	}
 	for i := 0; i < convScanCount; i++ {
 		conv := convs[i]
-		reqCount.Add(1)
-		msgs, msgErr := c.source.AssistantMessages(ctx, conv.ID, msgLimit)
+		msgs, msgErr := messagesOf[i]()
 		if msgErr != nil {
 			continue
 		}
@@ -686,12 +756,11 @@ func (c *Collector) CollectFor(ctx context.Context, focus Focus, force bool) (*C
 
 	// 5. Fetch active Agent sessions (1 HTTP request), plus archived sessions once during first-run backfill.
 	reqCount.Add(1)
-	sessions, err := c.source.Sessions(ctx)
+	sessions, err := sessionsOf()
 	if err == nil {
 		okSources++
 		if isBackfill || focused {
-			reqCount.Add(1)
-			if archived, archErr := c.source.ArchivedSessions(ctx); archErr == nil && len(archived) > 0 {
+			if archived, archErr := archivedOf(); archErr == nil && len(archived) > 0 {
 				seenSess := make(map[string]bool, len(sessions))
 				for _, s := range sessions {
 					seenSess[s.MachineID+"\x00"+s.SessionID] = true
@@ -727,6 +796,13 @@ func (c *Collector) CollectFor(ctx context.Context, focus Focus, force bool) (*C
 		})
 
 		sessScanCount := min(len(sessions), maxSessions)
+		itemsOf := make([]func() ([]hubSessionItem, error), sessScanCount)
+		for i, sess := range sessions[:sessScanCount] {
+			reqCount.Add(1)
+			itemsOf[i] = start(slots, func() ([]hubSessionItem, error) {
+				return c.source.SessionItems(ctx, sess.MachineID, sess.SessionID, sessionTurns)
+			})
+		}
 		for i := 0; i < sessScanCount; i++ {
 			sess := sessions[i]
 			link := sessionLinks[sess.MachineID+"\x00"+sess.SessionID]
@@ -789,8 +865,7 @@ func (c *Collector) CollectFor(ctx context.Context, focus Focus, force bool) (*C
 				}
 			}
 
-			reqCount.Add(1)
-			items, itemErr := c.source.SessionItems(ctx, sess.MachineID, sess.SessionID, sessionTurns)
+			items, itemErr := itemsOf[i]()
 			if itemErr != nil {
 				continue
 			}
@@ -847,22 +922,8 @@ func (c *Collector) CollectFor(ctx context.Context, focus Focus, force bool) (*C
 	if c.prefsStore != nil {
 		pinnedSet = c.prefsStore.Load(ctx).PinnedSet()
 	}
-	keep := func(items []Artifact) []Artifact {
-		if !focused {
-			return EnforceIndexCap(items, pinnedSet, maxPersistedArtifacts)
-		}
-		// The focused conversation is shown whole, even where the index only has room for newer files.
-		kept := maps.Clone(pinnedSet)
-		if kept == nil {
-			kept = map[string]bool{}
-		}
-		for _, a := range items {
-			if focus.Holds(a) {
-				kept[a.ID] = true
-			}
-		}
-		return EnforceIndexCap(items, kept, maxPersistedArtifacts)
-	}
+	// In memory there is room for far more than the index keeps (IndexStore.Save), so an old conversation stays whole.
+	keep := func(items []Artifact) []Artifact { return EnforceIndexCap(items, pinnedSet, maxKnownArtifacts) }
 	merged = keep(merged)
 
 	// Persist merged metadata index to Hub storage so older items survive turnover and restarts.
@@ -895,6 +956,25 @@ func (c *Collector) CollectFor(ctx context.Context, focus Focus, force bool) (*C
 		_ = c.indexStore.Save(ctx, nextIdx, pinnedSet)
 	}
 
+	cat := c.catalog(merged, home, now)
+	cat.RequestCount, cat.Backfilled = int(reqCount.Load()), isBackfill
+
+	c.mu.Lock()
+	c.cache = cat
+	if c.scanned == nil || len(c.scanned) > 64 {
+		c.scanned = map[string]time.Time{}
+	}
+	c.scanned[scope] = now
+	if c.read == nil || len(c.read) > 256 {
+		c.read = map[string]bool{}
+	}
+	c.read[scope] = true
+	c.mu.Unlock()
+	return cat, nil
+}
+
+// catalog groups merged by conversation and checks which local files can still be read.
+func (c *Collector) catalog(merged []Artifact, home HomeAliases, now time.Time) *Catalog {
 	// Mark missing local files cleanly without failing the list.
 	byID := make(map[string]Artifact, len(merged))
 	groupMap := make(map[string]*ConversationGroup)
@@ -938,23 +1018,90 @@ func (c *Collector) CollectFor(ctx context.Context, focus Focus, force bool) (*C
 		return groups[i].Title < groups[j].Title
 	})
 
-	cat := &Catalog{
+	return &Catalog{
 		Artifacts:     merged,
 		ByID:          byID,
 		Conversations: groups,
 		FetchedAt:     now,
-		RequestCount:  int(reqCount.Load()),
-		Backfilled:    isBackfill,
 	}
+}
 
+// Show answers a page with what is known of its scope and reads the hub behind it, telling changed when there is
+// something newer. When nothing is known yet, or the user asked for it (force), it gives the reading a moment first: a
+// long conversation takes longer than the hub waits for a page. done is false while the answer may still grow.
+func (c *Collector) Show(ctx context.Context, focus Focus, force bool) (cat *Catalog, done bool, err error) {
+	scope := focus.Scope()
 	c.mu.Lock()
-	c.cache = cat
-	if c.scanned == nil || len(c.scanned) > 64 {
-		c.scanned = map[string]time.Time{}
-	}
-	c.scanned[scope] = now
+	at, ok := c.scanned[scope]
+	fresh := ok && !force && c.cache != nil && c.now().Sub(at) < c.cacheTTL
+	known, read, changed := c.cache, c.read[scope], c.changed
 	c.mu.Unlock()
-	return cat, nil
+	if fresh || changed == nil {
+		cat, err = c.CollectFor(ctx, focus, force)
+		return cat, true, err
+	}
+	if known == nil && c.indexStore != nil {
+		index := c.indexStore.Load(ctx)
+		read = scope == "" && !index.BackfilledAt.IsZero()
+		known = c.catalog(index.Artifacts, c.homeAliases.WithRecordedRealHome(index.Home, index.RealHome), c.now())
+		c.mu.Lock()
+		if c.cache == nil {
+			c.cache = known // images are looked up in it
+		}
+		c.mu.Unlock()
+	}
+	reading := c.refresh(focus, changed)
+	if !force && known != nil && (read || scope != "" && slices.ContainsFunc(known.Artifacts, focus.Holds)) {
+		return known, true, nil
+	}
+	select {
+	case err = <-reading:
+		return c.Cached(), true, err
+	case <-time.After(c.firstWait):
+	case <-ctx.Done():
+	}
+	if known = c.Cached(); known == nil {
+		known = &Catalog{}
+	}
+	return known, false, nil
+}
+
+// refresh reads focus's scope in the background, once at a time, and tells changed. The first time it goes on to the
+// conversation's older Agents after showing the recent ones. The channel gets the first reading's result.
+func (c *Collector) refresh(focus Focus, changed func()) <-chan error {
+	scope := focus.Scope()
+	result := make(chan error, 1)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if waiting, busy := c.refreshing[scope]; busy {
+		c.refreshing[scope] = append(waiting, result)
+		return result
+	}
+	if c.refreshing == nil {
+		c.refreshing = map[string][]chan error{}
+	}
+	c.refreshing[scope] = []chan error{result}
+	deep := scope != "" && !c.read[scope]
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), backgroundRefreshMost)
+		defer cancel()
+		_, err := c.CollectFor(ctx, focus, true)
+		c.mu.Lock()
+		waiting := c.refreshing[scope]
+		delete(c.refreshing, scope)
+		c.mu.Unlock()
+		for _, w := range waiting {
+			w <- err
+		}
+		if err == nil && deep {
+			changed()
+			_, err = c.collect(ctx, focus, true, focusFirstSessions)
+		}
+		if err == nil {
+			changed()
+		}
+	}()
+	return result
 }
 
 type sessionDeliverable struct {

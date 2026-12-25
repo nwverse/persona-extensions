@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
+	"io"
 	"slices"
 	"sort"
 	"sync"
@@ -15,7 +18,8 @@ import (
 const (
 	prefsStorageKey       = "prefs"
 	indexStorageKey       = "index"
-	maxPersistedArtifacts = 180
+	maxPersistedArtifacts = 280
+	maxIndexJSONBytes     = 8 << 20
 	maxIndexStorageBytes  = 58 << 10 // Safely under the 64 KiB Hub storage value limit.
 )
 
@@ -327,8 +331,7 @@ func (s *IndexStore) Load(ctx context.Context) PersistedIndex {
 		if entry, err := s.backend.StorageGet(ctx, indexStorageKey); err == nil {
 			s.rev = entry.Revision
 			if raw, decErr := ext.StorageValue(entry.Data); decErr == nil && len(raw) > 0 {
-				var idx PersistedIndex
-				if json.Unmarshal(raw, &idx) == nil {
+				if idx, err := unpackIndex(raw); err == nil {
 					s.index = idx
 				}
 			}
@@ -443,13 +446,38 @@ func EnforceIndexCap(items []Artifact, pinned map[string]bool, limit int) []Arti
 	return out
 }
 
+// packIndex writes the index compressed: paths and titles repeat, and the value has to stay under the hub's limit.
+func packIndex(idx PersistedIndex) ([]byte, error) {
+	var buf bytes.Buffer
+	w := gzip.NewWriter(&buf)
+	if err := json.NewEncoder(w).Encode(idx); err != nil {
+		return nil, err
+	}
+	if err := w.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// unpackIndex reads an index, also one saved before it was compressed.
+func unpackIndex(raw []byte) (idx PersistedIndex, err error) {
+	var r io.Reader = bytes.NewReader(raw)
+	if bytes.HasPrefix(raw, []byte{0x1f, 0x8b}) {
+		if r, err = gzip.NewReader(r); err != nil {
+			return idx, err
+		}
+	}
+	err = json.NewDecoder(io.LimitReader(r, maxIndexJSONBytes)).Decode(&idx)
+	return idx, err
+}
+
 func marshalBoundedIndex(idx PersistedIndex, pinned map[string]bool, maxBytes int) ([]byte, []Artifact, error) {
 	if maxBytes <= 0 {
 		maxBytes = maxIndexStorageBytes
 	}
 	cur := idx
 	for {
-		raw, err := json.Marshal(cur)
+		raw, err := packIndex(cur)
 		if err != nil {
 			return nil, nil, err
 		}

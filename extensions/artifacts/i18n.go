@@ -64,6 +64,7 @@ type texts struct {
 	emptyTitle        string
 	emptyDetail       string
 	emptyHereTitle    string
+	reading           string
 	emptyHereDetail   string
 	emptyFilterTitle  string
 	emptyFilterDetail string
@@ -71,6 +72,7 @@ type texts struct {
 	errorDetail       string
 
 	hiddenSummary     string // %d -> count
+	listCut           string // %d -> count
 	previewMetaTitle  string
 	previewSource     string
 	previewSelf       string
@@ -151,6 +153,7 @@ var zhHansTexts = &texts{
 	emptyTitle:        "还没有成品",
 	emptyDetail:       "对话或派出任务生成文档、表格、图片、报告等成品后，会自动出现在这里。",
 	emptyHereTitle:    "这个会话还没有成品",
+	reading:           "正在查找这里的成品…",
 	emptyHereDetail:   "这个会话做出的文档、表格、图片等文件会出现在这里。要看别的会话，可以在上方切到「全部会话」。",
 	emptyFilterTitle:  "没有符合条件的成品",
 	emptyFilterDetail: "换个关键词或切换类型试试。",
@@ -158,6 +161,7 @@ var zhHansTexts = &texts{
 	errorDetail:       "请确认扩展已获得只读权限，然后点刷新重试。",
 
 	hiddenSummary:     "已从列表移出 %d 项（原文件未受影响）",
+	listCut:           "这里显示最近 %d 个。更早的可以搜索，或按类型筛选。",
 	previewMetaTitle:  "文件信息",
 	previewSource:     "来源",
 	previewSelf:       "Persona 对话",
@@ -240,6 +244,7 @@ var enTexts = &texts{
 	emptyTitle:        "No artifacts yet",
 	emptyDetail:       "Documents, spreadsheets, images, and reports created in your conversations or tasks will show up here.",
 	emptyHereTitle:    "Nothing made here yet",
+	reading:           "Looking for files…",
 	emptyHereDetail:   "Documents, spreadsheets, images and other files made in this conversation show up here. To see other conversations, choose All conversations above.",
 	emptyFilterTitle:  "No matching artifacts",
 	emptyFilterDetail: "Try a different keyword or category.",
@@ -247,6 +252,7 @@ var enTexts = &texts{
 	errorDetail:       "Check that the extension has read-only permissions, then tap Refresh.",
 
 	hiddenSummary:     "%d items removed from list (original files untouched)",
+	listCut:           "Showing the latest %d. Search or filter by type to find older ones.",
 	previewMetaTitle:  "File details",
 	previewSource:     "Source",
 	previewSelf:       "Persona conversation",
@@ -329,6 +335,7 @@ var jaTexts = &texts{
 	emptyTitle:        "成果物はまだありません",
 	emptyDetail:       "会話やタスクで作成したドキュメント、表、画像、レポートなどがここに集まります。",
 	emptyHereTitle:    "この会話の成果物はまだありません",
+	reading:           "成果物を探しています…",
 	emptyHereDetail:   "この会話で作られたドキュメントや表、画像などがここに表示されます。ほかの会話は上の「すべての会話」から選べます。",
 	emptyFilterTitle:  "一致する成果物がありません",
 	emptyFilterDetail: "別のキーワードや種類を試してください。",
@@ -336,6 +343,7 @@ var jaTexts = &texts{
 	errorDetail:       "拡張機能に読み取り権限があるか確認して、更新を押してください。",
 
 	hiddenSummary:     "%d 件を一覧から非表示中（元のファイルはそのまま）",
+	listCut:           "最新の %d 件を表示しています。古いものは検索か種類で絞り込めます。",
 	previewMetaTitle:  "ファイル情報",
 	previewSource:     "作成元",
 	previewSelf:       "Persona の会話",

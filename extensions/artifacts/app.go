@@ -21,6 +21,7 @@ const (
 	// The hub takes at most 100 choices in a drop-down: all conversations, the one beside the panel, these,
 	// and the one being shown.
 	filterConversationsMost = 97
+	rowsMost                = 290
 	recentWindow            = 7 * 24 * time.Hour
 )
 
@@ -122,6 +123,9 @@ func (a *App) Action(ctx context.Context, r *ext.UIRequest) (*ext.ActionResult, 
 				toast = t.toastSaveFailed
 			} else if pinned {
 				toast = t.toastPinned
+				if a.Collector != nil {
+					a.Collector.Remember(ctx, id)
+				}
 			} else {
 				toast = t.toastUnpinned
 			}
@@ -204,7 +208,7 @@ func (a *App) renderView(ctx context.Context, r *ext.UIRequest, st pageState, is
 	if st.Scope != focus.Scope() {
 		read = Focus{}
 	}
-	cat, err := a.Collector.CollectFor(ctx, read, forceRefresh)
+	cat, done, err := a.Collector.Show(ctx, read, forceRefresh)
 	if err != nil || cat == nil {
 		return a.emptyErrorView(t, st)
 	}
@@ -252,7 +256,17 @@ func (a *App) renderView(ctx context.Context, r *ext.UIRequest, st pageState, is
 		st.SelectedID = ""
 	}
 
-	return a.renderListView(t, now, cat, prefs, st, focus)
+	v := a.renderListView(t, now, cat, prefs, st, focus)
+	if !done {
+		// Files already found stay; an empty list says it is still looking.
+		loading := wire.Section{Key: "reading", Items: []wire.Component{{Type: wire.ComponentLoading, Text: t.reading}}}
+		if len(v.Sections) > 0 && len(v.Sections[0].Items) == 1 && v.Sections[0].Items[0].Type == wire.ComponentEmpty {
+			v.Sections[0] = loading
+		} else {
+			v.Sections = append([]wire.Section{loading}, v.Sections...)
+		}
+	}
+	return v
 }
 
 func (a *App) emptyErrorView(t *texts, st pageState) *wire.View {
@@ -408,6 +422,13 @@ func (a *App) renderListView(t *texts, now time.Time, cat *Catalog, prefs Prefs,
 		}
 	}
 
+	// The hub takes at most 300 items on a page; the rest are found by searching or by type.
+	cut := false
+	if room := max(rowsMost-len(pinned), 0); len(unpinned) > room {
+		unpinned, cut = unpinned[:room], true
+	}
+	pinned = pinned[:min(len(pinned), rowsMost)]
+
 	var sections []wire.Section
 	if len(pinned) > 0 {
 		items := make([]wire.Component, 0, len(pinned))
@@ -483,6 +504,9 @@ func (a *App) renderListView(t *texts, now time.Time, cat *Catalog, prefs Prefs,
 		})
 	}
 
+	if cut {
+		sections = append(sections, wire.Section{Key: "cut", Items: []wire.Component{{Type: wire.ComponentText, Text: fmt.Sprintf(t.listCut, rowsMost), Style: "caption"}}})
+	}
 	if hiddenCount > 0 {
 		sections = append(sections, hiddenRestoreSection(t, hiddenCount))
 	}

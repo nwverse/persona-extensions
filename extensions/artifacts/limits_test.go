@@ -82,3 +82,25 @@ func TestConversationFilterStaysWithinHubLimit(t *testing.T) {
 		t.Fatalf("the selected conversation is missing from the filter, last is %q", last.Value)
 	}
 }
+
+func TestVeryLongListStaysWithinHubLimit(t *testing.T) {
+	now := time.Date(2026, 12, 25, 14, 0, 0, 0, time.UTC)
+	cat, idx := &Catalog{}, PersistedIndex{}
+	for i := range 400 {
+		p := fmt.Sprintf("/home/alex-example/.persona/assistant/.scratch/a-rather-long-folder-name/2026-12-25/plan-%d.md", i)
+		cat.Artifacts = append(cat.Artifacts, Artifact{ID: MakeArtifactID("", p), Title: fmt.Sprintf("plan-%d.md", i), Path: p, CanonicalPath: p, Kind: KindDoc, Extension: ".md",
+			ConversationID: "11111111-2222-3333-4444-555555555555", ConversationTitle: "Plan the summer trip with everyone", SourceTitle: "Compare the hotels near the station",
+			SourceSessionMachine: "home-server", SourceSessionID: MakeArtifactID("s", p), SourceTodoID: MakeArtifactID("t", p), UpdatedAt: now.Add(-time.Duration(i) * time.Minute)})
+	}
+	view := (&App{}).renderListView(enTexts, now, cat, Prefs{Hidden: map[string]time.Time{cat.Artifacts[0].ID: now}}, pageState{Scope: scopeAll, Tab: TabAll}, Focus{})
+	assertValidExtensionView(t, view)
+	// ordinary entries fill the index by count, not by size
+	idx.Artifacts = cat.Artifacts
+	storage := newFakeStorage()
+	if err := NewIndexStore(storage).Save(t.Context(), idx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(NewIndexStore(storage).Load(t.Context()).Artifacts); got != maxPersistedArtifacts {
+		t.Errorf("the index kept %d entries, want %d", got, maxPersistedArtifacts)
+	}
+}

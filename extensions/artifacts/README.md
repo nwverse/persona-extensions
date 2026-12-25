@@ -16,7 +16,7 @@ It installs optionally and leaves Persona unchanged when not installed. Original
   - Pin important deliverables or remove noisy items from the list via the `⋯` menu. Removing an item hides it across routine re-scans and only lets it reappear if the file is updated again later (or when you click **Restore all**). Preferences sync across devices via the extension's own Hub storage without touching original files.
 - **Persistent incremental index for long conversations**:
   - Discovered artifact metadata (never file contents) is incrementally stored in the extension's own Hub storage (`index` key), so older deliverables stay visible after scrolling past the latest 40 messages or after an extension restart.
-  - Capped at 180 metadata entries (and bounded below the 64 KiB storage limit); oldest unpinned entries are evicted first, while pinned deliverables are never evicted.
+  - Capped at 280 metadata entries (and bounded below the 64 KiB storage limit); oldest unpinned entries are evicted first, while pinned deliverables are never evicted.
   - If a local file has been moved or deleted from disk, its row quietly notes that the file was removed instead of failing.
   - One page shows at most 50 thumbnails and 100 rows with a `⋯` menu (hub limits); later rows open to a detail view with the same actions.
 - **Safe local preview**: Preview local Markdown, text, CSV/TSV tables, and raster images (PNG, JPEG, WebP, GIF) directly in the panel. For PDFs, Office files, HTML pages, archives, or files on another computer, Artifacts shows the computer name, path on the original computer, and a working **Copy path** button—never a broken button.
@@ -51,7 +51,8 @@ Artifacts never scans your entire history on every refresh:
 
 - **In-memory cache**: Results are cached for 45 seconds (`0` Hub requests on cache hit). Subscribed events (`agent.finished`, `todo.changed`) immediately invalidate the cache and push `ui.invalidate` to open views.
 - **One-time first-run backfill**: On first use (before `backfilled_at` is recorded in `index`), Artifacts performs one bounded historical sweep across up to `16` recent Persona conversations (up to `100` messages each), `40` open + `40` closed tasks, and up to `20` active/archived Agent sessions (`3` turns each) — at most **41 lightweight requests** once.
-- **One conversation**: The panel beside a conversation reads only that conversation (its latest 100 messages, up to 100 open and 100 closed tasks) and up to 12 of the sessions it dispatched — at most **17 requests**, cached for 45 seconds. It is shown whole even when the index only has room for newer files.
+- **One conversation**: The panel beside a conversation reads only that conversation (its latest 100 messages, up to 200 open and 200 closed tasks) and the 12 most recent sessions it dispatched, and once after a start up to 40 — at most **18 requests**, that once **46**, six at a time, cached for 45 seconds. It is shown whole even when the index only has room for newer files.
+- **Known files first**: A page opens on what is already known and reads the hub behind it; it redraws when that is done. A conversation nothing is known of waits up to 3 seconds, then says it is still looking.
 - **Routine incremental refresh**:
   - `1` request for computers (`GET /api/v1/machines`)
   - `1` request for recent tasks (`GET /api/v1/todos?limit=25&closed_limit=15`)

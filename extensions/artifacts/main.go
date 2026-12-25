@@ -47,6 +47,7 @@ func configure(app *App, init *ext.Init, hub *ext.Hub) error {
 	app.Store = NewPrefsStore(hub, nil)
 	indexStore := NewIndexStore(hub)
 	app.Collector = NewCollectorWithStores(newRealHubSource(hub, baseURL, token), indexStore, app.Store, "", nil)
+	app.Collector.changed = func() { _ = hub.Invalidate("") }
 	return nil
 }
 
