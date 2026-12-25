@@ -1,0 +1,8 @@
+{
+  "name": "Artifacts",
+  "description": "Collect deliverables produced across Persona conversations and dispatched Agents (documents, spreadsheets, images, PDFs, web pages, archives) while filtering out source edits and build logs. Includes a cross-session Artifacts page for desktop and mobile plus a web side panel with pinning, time-based folding, search and type filters, and safe inline preview for local Markdown, text, tables, and images. Original files are never modified or deleted.",
+  "ui": {
+    "all": "Artifacts",
+    "panel": "Artifacts"
+  }
+}
