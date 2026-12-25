@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
-	"os"
 	"strings"
 	"time"
 
@@ -19,7 +18,9 @@ const (
 
 	scopeAll              = "all"
 	searchFilterThreshold = 8
-	recentWindow          = 7 * 24 * time.Hour
+	// The hub takes at most 100 choices in a drop-down: all conversations, these, and the one being shown.
+	filterConversationsMost = 98
+	recentWindow            = 7 * 24 * time.Hour
 )
 
 type pageState struct {
@@ -50,8 +51,7 @@ func (a *App) homeDir() string {
 	if a != nil && strings.TrimSpace(a.HomeDir) != "" {
 		return a.HomeDir
 	}
-	h, _ := os.UserHomeDir()
-	return h
+	return hubUserHome()
 }
 
 // HandleEvent reacts to subscribed hub events ("agent.finished", "todo.changed")
@@ -289,7 +289,11 @@ func (a *App) renderListView(t *texts, now time.Time, cat *Catalog, prefs Prefs,
 			Value: scopeAll,
 			Title: t.allConversations,
 		})
-		for _, g := range cat.Conversations {
+		for i, g := range cat.Conversations {
+			// Keep the most recent ones, and always the one being shown.
+			if i >= filterConversationsMost && g.ID != st.Scope {
+				continue
+			}
 			title := truncateRunes(g.Title, 32)
 			choices = append(choices, wire.Choice{
 				Value: g.ID,
@@ -461,8 +465,31 @@ func (a *App) renderListView(t *texts, now time.Time, cat *Catalog, prefs Prefs,
 		sections = append(sections, hiddenRestoreSection(t, hiddenCount))
 	}
 
+	fitRowLimits(sections)
 	v.Sections = sections
 	return v
+}
+
+// fitRowLimits keeps a long list within what the hub accepts on one page: rows past the picture limit show the image
+// icon, and rows past the row-action limit are still opened by a tap, where the same actions are.
+func fitRowLimits(sections []wire.Section) {
+	pictures, withActions := 0, 0
+	for _, s := range sections {
+		for i := range s.Items {
+			row := &s.Items[i]
+			if row.Thumbnail != nil {
+				if pictures++; pictures > wire.ImagesMost {
+					row.Thumbnail = nil
+					row.Icon, row.IconColor = kindIcon(KindImage), kindColor(KindImage)
+				}
+			}
+			if len(row.Actions) > 0 {
+				if withActions++; withActions > wire.RowsWithActionsMost {
+					row.Actions = nil
+				}
+			}
+		}
+	}
 }
 
 func (a *App) artifactRow(t *texts, now time.Time, art Artifact, pinned bool) wire.Component {
@@ -529,7 +556,7 @@ func (a *App) artifactRow(t *texts, now time.Time, art Artifact, pinned bool) wi
 		Actions:  actions,
 	}
 
-	if art.IsLocal && !art.Missing && isPreviewableRasterExt(art.Extension) {
+	if art.IsLocal && !art.Missing && !art.Unreadable && isPreviewableRasterExt(art.Extension) {
 		row.Thumbnail = &wire.Thumbnail{
 			Ref:    "artifact:" + art.ID,
 			Aspect: wire.ThumbnailAspectSquare,
@@ -668,6 +695,35 @@ func (a *App) renderDetailView(t *texts, now time.Time, cat *Catalog, prefs Pref
 				Type:  wire.ComponentText,
 				Text:  t.previewMissing,
 				Style: "secondary",
+			},
+			wire.Component{
+				Type:  wire.ComponentText,
+				Text:  art.Path,
+				Style: "code",
+			},
+		)
+	case PreviewEmpty:
+		bodyItems = append(bodyItems, wire.Component{
+			Type:  wire.ComponentText,
+			Text:  t.previewEmpty,
+			Style: "secondary",
+		})
+	case PreviewNoAccess:
+		bodyItems = append(bodyItems,
+			wire.Component{
+				Type:  wire.ComponentText,
+				Text:  t.previewNoAccess,
+				Style: "secondary",
+			},
+			wire.Component{
+				Type:  wire.ComponentText,
+				Text:  sandboxOffCommand,
+				Style: "code",
+			},
+			wire.Component{
+				Type:  wire.ComponentText,
+				Text:  t.previewLocation,
+				Style: "caption",
 			},
 			wire.Component{
 				Type:  wire.ComponentText,

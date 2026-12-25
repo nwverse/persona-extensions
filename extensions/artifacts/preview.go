@@ -10,13 +10,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"unicode/utf8"
 )
 
 const (
-	maxTextFileBytes    = 2 << 20 // 2 MiB on disk
-	maxTextDisplayBytes = 24 << 10
-	maxCSVCols          = 12
+	maxTextFileBytes = 2 << 20 // 2 MiB on disk
+	// The hub refuses a whole page whose markdown passes 20000 characters or whose table passes 8 columns.
+	maxTextDisplayChars = 19900
+	maxCSVCols          = 8
 	maxCSVRows          = 80
 	maxImageFileBytes   = 4 << 20 // 4 MiB (matches ext.Image bound)
 )
@@ -27,6 +27,7 @@ var (
 	errSecurityBlocked  = errors.New("path blocked by security policy")
 	errFileTooLarge     = errors.New("file exceeds preview size limit")
 	errUnsupportedType  = errors.New("format is not supported for inline preview")
+	errNoAccess         = errors.New("the sandbox hides this file from the extension")
 	errFileMissing      = errors.New("file not found on this computer")
 	errInvalidImageData = errors.New("file bytes are not a supported image")
 )
@@ -42,6 +43,8 @@ const (
 	PreviewUnsupported PreviewKind = "unsupported"
 	PreviewBlocked     PreviewKind = "blocked"
 	PreviewMissing     PreviewKind = "missing"
+	PreviewNoAccess    PreviewKind = "no_access"
+	PreviewEmpty       PreviewKind = "empty"
 )
 
 // PreviewResult is the safe preview payload for one indexed artifact.
@@ -63,9 +66,7 @@ func expandHome(p, homeDir string) (string, error) {
 	}
 	if strings.HasPrefix(p, "~/") {
 		if strings.TrimSpace(homeDir) == "" {
-			var err error
-			homeDir, err = os.UserHomeDir()
-			if err != nil || homeDir == "" {
+			if homeDir = hubUserHome(); homeDir == "" {
 				return "", errSecurityBlocked
 			}
 		}
@@ -95,10 +96,7 @@ func ValidateLocalArtifactPath(rawPath, homeDir string) (string, os.FileInfo, er
 
 	resolved, err := filepath.EvalSymlinks(absPath)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return "", nil, errFileMissing
-		}
-		return "", nil, errSecurityBlocked
+		return "", nil, fileAccessError(err)
 	}
 	resolvedAbs, err := filepath.Abs(resolved)
 	if err != nil {
@@ -112,10 +110,7 @@ func ValidateLocalArtifactPath(rawPath, homeDir string) (string, os.FileInfo, er
 
 	info, err := os.Stat(resolvedAbs)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return "", nil, errFileMissing
-		}
-		return "", nil, errSecurityBlocked
+		return "", nil, fileAccessError(err)
 	}
 	if !info.Mode().IsRegular() {
 		return "", nil, errSecurityBlocked
@@ -142,14 +137,27 @@ func checkPathPolicy(absPath string, ha HomeAliases) error {
 	return nil
 }
 
-// LocalFileMissing reports whether an indexed local artifact's file no longer exists on disk.
-// Security-blocked or remote paths return false so they are handled by their own states without leaking info.
-func LocalFileMissing(art Artifact, homeDir string) bool {
+// fileAccessError names why a file that passed the path policy could not be opened. Inside the sandbox a hidden file
+// and a deleted one look the same, so nothing there is ever reported as missing.
+func fileAccessError(err error) error {
+	switch {
+	case sandboxed():
+		return errNoAccess
+	case errors.Is(err, os.ErrNotExist):
+		return errFileMissing
+	default:
+		return errSecurityBlocked
+	}
+}
+
+// LocalFileState reports whether an indexed local artifact's file no longer exists on disk, or cannot be seen from
+// the sandbox. Security-blocked or remote paths are neither, so they are handled by their own states without leaking info.
+func LocalFileState(art Artifact, homeDir string) (missing, unreadable bool) {
 	if !art.IsLocal || strings.TrimSpace(art.Path) == "" {
-		return false
+		return false, false
 	}
 	_, _, err := ValidateLocalArtifactPath(art.Path, homeDir)
-	return errors.Is(err, errFileMissing)
+	return errors.Is(err, errFileMissing), errors.Is(err, errNoAccess)
 }
 
 func openValidatedRegularFile(resolved string, expected os.FileInfo, maxBytes int64) ([]byte, int64, error) {
@@ -158,10 +166,7 @@ func openValidatedRegularFile(resolved string, expected os.FileInfo, maxBytes in
 	}
 	f, err := os.Open(resolved)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, 0, errFileMissing
-		}
-		return nil, 0, errSecurityBlocked
+		return nil, 0, fileAccessError(err)
 	}
 	defer f.Close()
 
@@ -203,7 +208,10 @@ func ReadArtifactPreview(byID map[string]Artifact, artifactID, homeDir string) (
 		if err != nil {
 			return mapPreviewErrorWithSize(err, size), nil
 		}
-		text, truncated := sanitizeUTF8Excerpt(raw, maxTextDisplayBytes)
+		text, truncated := sanitizeUTF8Excerpt(raw, maxTextDisplayChars)
+		if strings.TrimSpace(text) == "" {
+			return PreviewResult{Kind: PreviewEmpty}, nil
+		}
 		return PreviewResult{
 			Kind:      PreviewMarkdown,
 			Markdown:  text,
@@ -221,8 +229,11 @@ func ReadArtifactPreview(byID map[string]Artifact, artifactID, homeDir string) (
 			return mapPreviewErrorWithSize(err, size), nil
 		}
 		cols, rows, truncated, err := parseDelimitedTable(raw, ext == ".tsv")
-		if err != nil || len(cols) == 0 {
-			text, textTrunc := sanitizeUTF8Excerpt(raw, maxTextDisplayBytes)
+		if err != nil || len(cols) == 0 || len(rows) == 0 {
+			text, textTrunc := sanitizeUTF8Excerpt(raw, maxTextDisplayChars)
+			if strings.TrimSpace(text) == "" {
+				return PreviewResult{Kind: PreviewEmpty}, nil
+			}
 			return PreviewResult{
 				Kind:      PreviewMarkdown,
 				Markdown:  "```\n" + text + "\n```",
@@ -325,6 +336,8 @@ func mapPreviewErrorWithSize(err error, size int64) PreviewResult {
 	switch {
 	case errors.Is(err, errFileMissing):
 		return PreviewResult{Kind: PreviewMissing}
+	case errors.Is(err, errNoAccess):
+		return PreviewResult{Kind: PreviewNoAccess}
 	case errors.Is(err, errFileTooLarge):
 		return PreviewResult{Kind: PreviewUnsupported, SizeBytes: size}
 	case errors.Is(err, errSecurityBlocked):
@@ -334,18 +347,16 @@ func mapPreviewErrorWithSize(err error, size int64) PreviewResult {
 	}
 }
 
-func sanitizeUTF8Excerpt(raw []byte, limit int) (string, bool) {
-	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
-	truncated := false
-	if len(raw) > limit {
-		raw = raw[:limit]
-		for len(raw) > 0 && !utf8.Valid(raw) {
-			raw = raw[:len(raw)-1]
+func sanitizeUTF8Excerpt(raw []byte, maxChars int) (string, bool) {
+	text := strings.ToValidUTF8(string(bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})), "")
+	chars := 0
+	for i := range text {
+		if chars == maxChars {
+			return text[:i], true
 		}
-		truncated = true
+		chars++
 	}
-	text := strings.ToValidUTF8(string(raw), "")
-	return text, truncated
+	return text, false
 }
 
 func parseDelimitedTable(raw []byte, tsv bool) ([]string, [][]string, bool, error) {

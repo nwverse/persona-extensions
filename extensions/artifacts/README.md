@@ -18,8 +18,19 @@ It installs optionally and leaves Persona unchanged when not installed. Original
   - Discovered artifact metadata (never file contents) is incrementally stored in the extension's own Hub storage (`index` key), so older deliverables stay visible after scrolling past the latest 40 messages or after an extension restart.
   - Capped at 180 metadata entries (and bounded below the 64 KiB storage limit); oldest unpinned entries are evicted first, while pinned deliverables are never evicted.
   - If a local file has been moved or deleted from disk, its row quietly notes that the file was removed instead of failing.
+  - One page shows at most 50 thumbnails and 100 rows with a `⋯` menu (hub limits); later rows open to a detail view with the same actions.
 - **Safe local preview**: Preview local Markdown, text, CSV/TSV tables, and raster images (PNG, JPEG, WebP, GIF) directly in the panel. For PDFs, Office files, HTML pages, archives, or files on another computer, Artifacts shows the computer name, path on the original computer, and a working **Copy path** button—never a broken button.
 - **Source navigation**: Jump directly to the originating Agent session (`persona://session/...`) or linked task (`persona://task/...`) on Web, iOS, and Android when available.
+
+## Requirements
+
+- Local previews need the extension program to read files on the hub's machine. The official market runs extensions with the sandbox off. A package installed from a local file starts sandboxed, and the sandbox hides the home directory. Artifacts then still lists everything, never marks a file as removed, and explains in the detail view why there is no preview. To turn previews on, switch the sandbox off for this extension on the hub's machine, or on the admin page under **Extensions › Artifacts › Network and isolation**:
+
+  ```sh
+  personad extension sandbox artifacts off
+  ```
+
+  With the sandbox off the program can read whatever the hub's system user can. Artifacts itself reads only listed deliverables that pass the path policy below, and never writes to them. `personad extension sandbox artifacts on` turns the sandbox back on; the list, pins and removed items stay the same.
 
 ## Permissions
 
@@ -51,13 +62,13 @@ Artifacts never scans your entire history on every refresh:
 Both artifact discovery and local file preview share the exact same hidden-directory and credential policy:
 
 - **Catalog-ID lookup only**: UI state and actions carry opaque artifact IDs (`art_<hash>`). Arbitrary file paths supplied by a client are never accepted.
-- **Home-alias deduplication**: Symlinked home paths (such as `/home/<user>` and `/data00/home/<user>`, plus `~/`) normalize to one canonical path and deduplicate into a single entry.
+- **Home-alias deduplication**: Symlinked home paths (such as `/home/<user>` and `/data00/home/<user>`, plus `~/`) normalize to one canonical path and deduplicate into a single entry. The sandbox cannot resolve that symlink, so there `/<mount>/home/<user>` is taken for `/home/<user>` until a run without the sandbox has recorded the real path.
 - **Symlink resolution before validation**: Local preview resolves `filepath.EvalSymlinks` and enforces the full policy on both the original path and the resolved real path.
 - **Default-deny hidden directories with explicit deliverable allowlist**:
   - All dot-prefixed segments are blocked by default.
   - Only Persona's explicit deliverable folders are allowed: ordinary files and `.scratch/` under `<home>/.persona/assistant/`, `<home>/.persona/scratch/`, and project-level `<non-hidden-dir>/.scratch/`.
   - Any other hidden directory inside those folders, any other location under `~/.persona/` (`hub.json`, `operator.json`, `data/`, etc.), any credential/key filename (`.env*`, `*secret*`, `*token*`, `*credential*`, `*.pem`, `*.key`, `id_rsa*`), system roots (`/etc`, `/proc`, `/sys`, `/dev`), non-regular files, and non-deliverable extensions remain strictly blocked.
-- **Size bounds**: Local text/CSV reads are capped at 2 MiB (Markdown excerpts capped at 24 KiB; tables capped at 12 columns × 80 rows), and raster image reads are capped at 4 MiB with magic-byte validation.
+- **Size bounds**: Local text/CSV reads are capped at 2 MiB (text excerpts capped at 19,900 characters; tables capped at 8 columns × 80 rows), and raster image reads are capped at 4 MiB with magic-byte validation.
 
 ## Current limitations (V1)
 

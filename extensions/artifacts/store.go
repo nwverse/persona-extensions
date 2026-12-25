@@ -287,10 +287,13 @@ func (s *PrefsStore) mutate(ctx context.Context, fn func(*Prefs)) error {
 // PersistedIndex stores incremental artifact metadata (never file contents) in Hub storage
 // so older deliverables survive session turnover and extension restarts.
 type PersistedIndex struct {
-	Version      int        `json:"v"`
-	BackfilledAt time.Time  `json:"backfilled_at,omitzero"`
-	UpdatedAt    time.Time  `json:"updated_at,omitzero"`
-	Artifacts    []Artifact `json:"artifacts,omitempty"`
+	Version      int       `json:"v"`
+	BackfilledAt time.Time `json:"backfilled_at,omitzero"`
+	UpdatedAt    time.Time `json:"updated_at,omitzero"`
+	// Home and RealHome are the home's two spellings as an unsandboxed run resolved them.
+	Home      string     `json:"home,omitempty"`
+	RealHome  string     `json:"real_home,omitempty"`
+	Artifacts []Artifact `json:"artifacts,omitempty"`
 }
 
 // IndexStore persists and loads PersistedIndex under the declared "index" Hub storage key.

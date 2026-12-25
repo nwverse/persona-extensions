@@ -3,7 +3,6 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"os"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -60,13 +59,16 @@ func TabOf(k ArtifactKind) TabCategory {
 type HomeAliases struct {
 	Home     string // slash-cleaned lexical home, e.g. "/home/alice"
 	RealHome string // slash-cleaned EvalSymlinks home, e.g. "/data00/home/alice"
+	// GuessMount also takes /<mount><Home> for the home. The sandbox cannot resolve the home's symlink, so it is set
+	// there until an unsandboxed run has recorded the real one.
+	GuessMount bool
 }
 
-// NewHomeAliases constructs HomeAliases from homeDir (defaulting to os.UserHomeDir).
+// NewHomeAliases constructs HomeAliases from homeDir (defaulting to the hub user's home).
 func NewHomeAliases(homeDir string) HomeAliases {
 	homeDir = strings.TrimSpace(homeDir)
 	if homeDir == "" {
-		homeDir, _ = os.UserHomeDir()
+		homeDir = hubUserHome()
 	}
 	if homeDir == "" {
 		return HomeAliases{}
@@ -80,15 +82,39 @@ func NewHomeAliases(homeDir string) HomeAliases {
 	if resolved, err := filepath.EvalSymlinks(abs); err == nil && resolved != "" {
 		realPath = strings.TrimRight(filepath.ToSlash(filepath.Clean(resolved)), "/")
 	}
-	return HomeAliases{Home: lex, RealHome: realPath}
+	return HomeAliases{Home: lex, RealHome: realPath, GuessMount: realPath == lex && sandboxed()}
 }
 
-// CanonicalHome returns the preferred home prefix used for deduplication.
-func (h HomeAliases) CanonicalHome() string {
-	if h.RealHome != "" {
-		return h.RealHome
+// WithRecordedRealHome uses the real home an unsandboxed run recorded for the same home when this process, in the
+// sandbox, cannot resolve it.
+func (h HomeAliases) WithRecordedRealHome(home, realHome string) HomeAliases {
+	if h.GuessMount && home == h.Home && realHome != "" {
+		h.RealHome, h.GuessMount = realHome, false
 	}
+	return h
+}
+
+// CanonicalHome returns the home prefix used for deduplication: the lexical one, the only spelling known both inside
+// and outside the sandbox, so an artifact's ID (and its pin) stays the same when the sandbox is switched.
+func (h HomeAliases) CanonicalHome() string {
 	return h.Home
+}
+
+// below returns the part of cleanSlashPath under any spelling of the home, starting with "/".
+func (h HomeAliases) below(cleanSlashPath string) (string, bool) {
+	for _, prefix := range []string{h.RealHome, h.Home} {
+		if prefix != "" && strings.HasPrefix(cleanSlashPath, prefix+"/") {
+			return strings.TrimPrefix(cleanSlashPath, prefix), true
+		}
+	}
+	if h.GuessMount && h.Home != "" {
+		if i := strings.Index(strings.TrimPrefix(cleanSlashPath, "/"), "/"); i > 0 {
+			if rest, ok := strings.CutPrefix(cleanSlashPath[i+1:], h.Home+"/"); ok {
+				return "/" + rest, true
+			}
+		}
+	}
+	return "", false
 }
 
 // RelativeToHome reports whether cleanSlashPath is under ~/ or either home alias,
@@ -101,16 +127,8 @@ func (h HomeAliases) RelativeToHome(cleanSlashPath string) ([]string, bool) {
 		}
 		return strings.Split(rest, "/"), true
 	}
-	for _, prefix := range []string{h.RealHome, h.Home} {
-		if prefix == "" {
-			continue
-		}
-		if strings.HasPrefix(cleanSlashPath, prefix+"/") {
-			rest := strings.TrimPrefix(cleanSlashPath, prefix+"/")
-			if rest != "" {
-				return strings.Split(rest, "/"), true
-			}
-		}
+	if rest, ok := h.below(cleanSlashPath); ok && rest != "/" {
+		return strings.Split(rest[1:], "/"), true
 	}
 	return nil, false
 }
@@ -136,6 +154,7 @@ type Artifact struct {
 	UpdatedAt            time.Time    `json:"at,omitzero"`
 	UpdateCount          int          `json:"n,omitempty"`
 	Missing              bool         `json:"-"` // Computed dynamically on local disk check.
+	Unreadable           bool         `json:"-"` // The sandbox hides the file; nothing is known about it.
 }
 
 // MakeArtifactID builds a stable opaque identifier from computer and canonical path.
@@ -186,10 +205,8 @@ func CanonicalizePathForHome(raw string, ha HomeAliases) string {
 			return ""
 		}
 		if canonHome := ha.CanonicalHome(); canonHome != "" {
-			if ha.Home != "" && strings.HasPrefix(cleaned, ha.Home+"/") {
-				cleaned = canonHome + strings.TrimPrefix(cleaned, ha.Home)
-			} else if ha.RealHome != "" && strings.HasPrefix(cleaned, ha.RealHome+"/") {
-				cleaned = canonHome + strings.TrimPrefix(cleaned, ha.RealHome)
+			if rest, ok := ha.below(cleaned); ok {
+				cleaned = canonHome + rest
 			}
 		}
 	}

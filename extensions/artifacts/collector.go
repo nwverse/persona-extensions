@@ -352,6 +352,7 @@ func (c *Collector) Collect(ctx context.Context, force bool) (*Catalog, error) {
 	if c.indexStore != nil {
 		persisted = c.indexStore.Load(ctx)
 	}
+	home := c.homeAliases.WithRecordedRealHome(persisted.Home, persisted.RealHome)
 	isBackfill := c.indexStore != nil && persisted.BackfilledAt.IsZero()
 
 	listConvsLimit := defaultListConvsLimit
@@ -432,7 +433,7 @@ func (c *Collector) Collect(ctx context.Context, force bool) (*Catalog, error) {
 
 	classifyForMachine := func(raw string, explicit, local bool) (ArtifactKind, string, string, bool) {
 		if local {
-			return ClassifyPathWithHome(raw, explicit, c.homeAliases, false)
+			return ClassifyPathWithHome(raw, explicit, home, false)
 		}
 		return ClassifyPathWithHome(raw, explicit, HomeAliases{}, true)
 	}
@@ -477,7 +478,7 @@ func (c *Collector) Collect(ctx context.Context, force bool) (*Catalog, error) {
 	for _, prev := range persisted.Artifacts {
 		// Re-normalize any legacy persisted local paths through current home aliases.
 		if prev.IsLocal {
-			if _, _, canon, ok := ClassifyPathWithHome(prev.Path, true, c.homeAliases, false); ok {
+			if _, _, canon, ok := ClassifyPathWithHome(prev.Path, true, home, false); ok {
 				prev.CanonicalPath = canon
 				prev.Path = canon
 				prev.MachineID = ""
@@ -594,9 +595,9 @@ func (c *Collector) Collect(ctx context.Context, force bool) (*Catalog, error) {
 			if strings.ToLower(strings.TrimSpace(msg.Role)) != "assistant" {
 				continue
 			}
-			mentions := ExtractDeliverablePathsForHome(msg.Text, c.homeAliases)
+			mentions := ExtractDeliverablePathsForHome(msg.Text, home)
 			for _, m := range mentions {
-				kind, extName, canon, ok := ClassifyPathWithHome(m.Path, m.Explicit, c.homeAliases, false)
+				kind, extName, canon, ok := ClassifyPathWithHome(m.Path, m.Explicit, home, false)
 				if !ok {
 					continue
 				}
@@ -685,7 +686,7 @@ func (c *Collector) Collect(ctx context.Context, force bool) (*Catalog, error) {
 			cMid := canonicalMachineID(sess.MachineID)
 			var ha HomeAliases
 			if local {
-				ha = c.homeAliases
+				ha = home
 			}
 
 			if sess.Work != nil {
@@ -778,7 +779,12 @@ func (c *Collector) Collect(ctx context.Context, force bool) (*Catalog, error) {
 			Version:      1,
 			BackfilledAt: persisted.BackfilledAt,
 			UpdatedAt:    now.UTC(),
+			Home:         persisted.Home,
+			RealHome:     persisted.RealHome,
 			Artifacts:    merged,
+		}
+		if !sandboxed() {
+			nextIdx.Home, nextIdx.RealHome = home.Home, home.RealHome
 		}
 		if nextIdx.BackfilledAt.IsZero() {
 			nextIdx.BackfilledAt = now.UTC()
@@ -791,7 +797,7 @@ func (c *Collector) Collect(ctx context.Context, force bool) (*Catalog, error) {
 	groupMap := make(map[string]*ConversationGroup)
 	for i := range merged {
 		if merged[i].IsLocal {
-			merged[i].Missing = LocalFileMissing(merged[i], c.homeAliases.Home)
+			merged[i].Missing, merged[i].Unreadable = LocalFileState(merged[i], home.Home)
 		}
 		a := merged[i]
 		byID[a.ID] = a

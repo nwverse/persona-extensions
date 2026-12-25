@@ -17,7 +17,7 @@
       "darwin-amd64": "bin/artifacts-darwin-amd64"
     }
   },
-  "activation_events": ["on_call"],
+  "activation_events": ["on_startup"],
   "permissions": {
     "hub": [
       "assistant.read",

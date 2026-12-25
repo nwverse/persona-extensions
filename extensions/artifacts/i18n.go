@@ -81,6 +81,8 @@ type texts struct {
 	previewFormatNote string // %s -> kind label
 	previewBlocked    string
 	previewMissing    string
+	previewNoAccess   string
+	previewEmpty      string
 
 	justNow    string
 	minsAgo    string // %d
@@ -163,6 +165,8 @@ var zhHansTexts = &texts{
 	previewFormatNote: "当前版本暂不支持在右侧直接预览%s内容。你可以复制路径在电脑上打开。",
 	previewBlocked:    "为保护隐私与安全，该位置的文件不允许在扩展内直接读取内容。",
 	previewMissing:    "当前电脑上找不到这个文件，可能已被移动或重命名。",
+	previewNoAccess:   "插件还没有读取本机文件的权限，所以不能预览。这不代表文件丢了。要打开预览，请在运行 Persona 的电脑上执行下面的命令，或在管理界面的「扩展 › 产物 › 网络与隔离」里关闭「在沙箱中运行」。",
+	previewEmpty:      "这个文件是空的。",
 
 	justNow:  "刚刚",
 	minsAgo:  "%d 分钟前",
@@ -247,6 +251,8 @@ var enTexts = &texts{
 	previewFormatNote: "Inline preview is not available for %s files yet. Copy the path to open it on your computer.",
 	previewBlocked:    "To protect privacy and security, files in this location cannot be read inside the extension.",
 	previewMissing:    "This file is no longer at its original location on this computer.",
+	previewNoAccess:   "Artifacts does not have permission to read files on this computer yet, so it cannot show a preview. This does not mean the file is lost. To turn previews on, run the command below on the computer running Persona, or open Extensions › Artifacts › Network and isolation on the admin page and turn off Run in a sandbox.",
+	previewEmpty:      "This file is empty.",
 
 	justNow:  "Just now",
 	minsAgo:  "%dm ago",
@@ -331,6 +337,8 @@ var jaTexts = &texts{
 	previewFormatNote: "%s ファイルの直接プレビューにはまだ対応していません。パスをコピーしてパソコンで開いてください。",
 	previewBlocked:    "プライバシーとセキュリティ保護のため、この場所のファイルは拡張機能内で読み取れません。",
 	previewMissing:    "このパソコン上の元の場所からファイルが見つかりませんでした。",
+	previewNoAccess:   "この拡張機能にはまだこのパソコンのファイルを読み取る権限がないため、プレビューを表示できません。ファイルがなくなったわけではありません。プレビューを有効にするには、Persona を動かしているパソコンで下のコマンドを実行するか、管理画面の「拡張機能 › 成果物 › ネットワークと分離」で「サンドボックスで実行」をオフにしてください。",
+	previewEmpty:      "このファイルは空です。",
 
 	justNow:  "たった今",
 	minsAgo:  "%d 分前",
