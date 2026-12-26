@@ -15,11 +15,19 @@ func (c *Config) validate() error {
 	if err := c.validateArchive(); err != nil {
 		return err
 	}
+	c.validateSTT()
 	c.validateTTS()
 	c.validateAvatar()
 	seen := map[string]bool{}
 	for i := range c.Providers {
 		p := &c.Providers[i]
+		if _, ok := normalizeSpeechFormat(p.STTFormat); !ok {
+			c.Warnings = append(c.Warnings, WarnSTTFormat)
+		}
+		if _, ok := normalizeSpeechFormat(p.TTSFormat); !ok {
+			c.Warnings = append(c.Warnings, WarnTTSFormat)
+		}
+		c.validateProviderChat(p)
 		if err := p.validate(); err != nil {
 			return err
 		}
@@ -28,5 +36,6 @@ func (c *Config) validate() error {
 		}
 		seen[p.ID] = true
 	}
+	c.attachPipelineEndpoints()
 	return nil
 }

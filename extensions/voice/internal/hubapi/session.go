@@ -38,9 +38,13 @@ type Session struct {
 	ReadOnlyReason string               `json:"read_only_reason,omitempty"`
 	Capabilities   *SessionCapabilities `json:"capabilities,omitempty"`
 	Assistant      bool                 `json:"assistant"` // runs in the assistant directory (the app's "Chat" tab)
-	Title          string               `json:"title"`
-	Cwd            string               `json:"cwd"`
-	Status         string               `json:"status"`
+	// Tags are the user-defined labels of an assistant conversation (assistant/conversation_tags.go), set by the user
+	// or the assistant. A pointer so a row without tags adds no size to Session's size class (session_size_test.go);
+	// nil and an empty slice both mean "no tags" and are omitted on the wire.
+	Tags   *[]string `json:"tags,omitempty"`
+	Title  string    `json:"title"`
+	Cwd    string    `json:"cwd"`
+	Status string    `json:"status"`
 	// Agent is the coding agent in the pane: "claude" (also when empty, from older nodes) or "codex"; for a session a
 	// runtime lists (docs/integrations/runtimes.md), the agent it says it runs ("dsh").
 	Agent string `json:"agent,omitempty"`
@@ -48,7 +52,7 @@ type Session struct {
 	// Empty for the agents the apps know (Claude Code, Codex, a compatible CLI).
 	AgentLabel string `json:"agent_label,omitempty"`
 	Model      string `json:"model,omitempty"`
-	// Origin is who opened an assistant conversation and OriginRef what of (docs/protocol/protocol.md"Assistant conversation origins"):
+	// Origin is who opened an assistant conversation and OriginRef what of (docs/protocol/protocol.md"Origin of assistant chats"):
 	// user, channel, inbox, task, spawned, lark_agent, extension; "" is the user's. Set by the manager's fleet from
 	// the assistant's snapshot (internal/assistant/fleet.go).
 	Origin    string `json:"origin,omitempty"`
@@ -164,6 +168,13 @@ const (
 	// TurnErrorImagesTooLarge: accumulated pictures in the conversation exceed the model API's size, count or dimension
 	// limit (#13045). Compacting the conversation clears older pictures so the failed turn can be sent again.
 	TurnErrorImagesTooLarge = "images_too_large"
+	// TurnErrorMediaBudgetExceeded: accumulated inline media (mixed video, image, audio or PDF history) exceeded the
+	// runtime's request inline media budget (for example Antigravity's 24 MiB mediaresolve limit, #32515). Retries and
+	// in-place /compact context summarization fail with the same budget error; recovery moves to a clean context with a
+	// text-only handoff without mutating the original native transcript.
+	TurnErrorMediaBudgetExceeded = "media_budget_exceeded"
+	// TurnErrorContextStalled marks repeated timeouts without a confirmed reply in this segment.
+	TurnErrorContextStalled = "context_stalled"
 	// TurnErrorContextTooLong: the conversation's input (prompt, messages or tool history) exceeds the model or
 	// gateway's context-length ceiling, including gateway forms such as "prompt length <N> exceeds max length <M>"
 	// (#24951). Compacting the conversation or starting a new one is the recovery; the node also heals a trailing
@@ -177,11 +188,13 @@ const (
 	// manager continues the conversation once per input (docs/assistant/agent-work.md "Runtime step desync").
 	TurnErrorRuntimeStepDesync = "runtime_step_desync"
 	// TurnErrorUpstreamInvalidArgument: the model service answered the turn with its bare generic HTTP 400 ("Request
-	// contains an invalid argument." and nothing naming a cause: no reason, no field violation, no other words), after
-	// which none of the turn's planned tool calls ran. The runtime sets it with TurnErrorKind transient: it is nothing
-	// the user set up wrong, and the same conversation usually goes on when asked again. The code wins over the
-	// permanent words of a 400; readiness ignores it and it never selects a backup launcher. No tier continues it by
-	// itself: the turn stops and the apps offer switching the model and retrying (docs/assistant/agent-work.md
-	// "Upstream invalid argument").
+	// contains an invalid argument." with no reason or field violation naming a cause), after which none of the turn's
+	// planned tool calls ran. The runtime sets it with TurnErrorKind transient: it is nothing the user set up wrong, and
+	// the same conversation usually goes on when asked again. The code wins over the permanent words of a 400; readiness
+	// ignores it and it never selects a backup launcher. The default tier never continues it by itself; only the
+	// autonomous tier runs bounded recovery (one continue on the same model, then at most one on another healthy model
+	// of the same launcher without changing fixed-model conversations or saved picks), falling back to the Switch model /
+	// Retry card when exhausted or no healthy alternative exists (docs/assistant/agent-work.md "Upstream invalid
+	// argument").
 	TurnErrorUpstreamInvalidArgument = "upstream_invalid_argument"
 )

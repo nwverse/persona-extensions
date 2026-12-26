@@ -122,7 +122,8 @@
     "model": "session.ModelPick.Model",
     "effort": "session.ModelPick.Effort",
     "runtime": "session.ModelPick.Runtime",
-    "channel": "session.ModelPick.Channel"
+    "channel": "session.ModelPick.Channel",
+    "pinned": true
   },
   "archive_changed_at": "2026-11-28T16:13:24Z",
   "native_archive": {
@@ -206,7 +207,8 @@
       "status": "session.Background[0].Status",
       "ended_at": "2026-11-28T16:13:29Z",
       "exit_code": 30,
-      "moved_from_foreground": true
+      "moved_from_foreground": true,
+      "daemon": true
     }
   ],
   "subagents": [
@@ -436,6 +438,7 @@
           {
             "label": "session.Work.Questions[0].Options[0].Label",
             "description": "session.Work.Questions[0].Options[0].Description",
+            "grants_execute": true,
             "action": "session.Work.Questions[0].Options[0].Action",
             "preview": "session.Work.Questions[0].Options[0].Preview"
           }

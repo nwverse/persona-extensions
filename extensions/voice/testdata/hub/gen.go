@@ -88,6 +88,10 @@ func fill(v reflect.Value, path string, depth int) {
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		v.SetInt(int64(len(path) % 100))
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		if v.Type().Name() == "SectionFoldFlag" {
+			v.SetUint(1)
+			return
+		}
 		v.SetUint(uint64(len(path) % 100))
 	case reflect.Float32, reflect.Float64:
 		v.SetFloat(float64(len(path)%100) + 0.5)

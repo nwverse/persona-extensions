@@ -286,8 +286,50 @@ func TestDirectConfigStructResolvesTTS(t *testing.T) {
 	ep := cfg.TTS()
 	if ep.SpeechURL() != "https://tts.example.com/api/v1/audio/speech" ||
 		ep.VoicesURL() != "https://tts.example.com/api/v1/audio/voices" ||
-		ep.Model() != DefaultTTSModel || ep.DefaultVoice() != "v1" || ep.SampleRate() != 24000 || ep.Key() != "sk-direct" {
+		ep.Model() != DefaultTTSModel || ep.DefaultVoice() != "v1" || ep.SampleRate() != 24000 || !ep.SendLanguage() || ep.Key() != "sk-direct" {
 		t.Fatalf("direct Config TTS: %+v", ep)
+	}
+}
+
+func TestMergeTTSSendLanguageSwitch(t *testing.T) {
+	// Default is true when unset.
+	c, err := Merge(Sources{Form: json.RawMessage(`{"url":"wss://rt.example.com/v1/live","tts_url":"https://tts.example.com"}`), Key: "k"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.TTS().SendLanguage() {
+		t.Fatal("expected SendLanguage() to default to true")
+	}
+
+	// Form false disables it.
+	c, err = Merge(Sources{
+		Form: json.RawMessage(`{"url":"wss://rt.example.com/v1/live","tts_url":"https://tts.example.com","tts_send_language":false}`),
+		Key:  "k",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.TTS().SendLanguage() {
+		t.Fatal("expected Form tts_send_language=false to disable SendLanguage()")
+	}
+
+	// Form true enables it explicitly.
+	c, err = Merge(Sources{
+		Form: json.RawMessage(`{"url":"wss://rt.example.com/v1/live","tts_url":"https://tts.example.com","tts_send_language":true}`),
+		Key:  "k",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.TTS().SendLanguage() {
+		t.Fatal("expected Form tts_send_language=true to enable SendLanguage()")
+	}
+
+	// Direct Config with explicit false disables it.
+	off := false
+	direct := Config{TTSURL: "https://tts.example.com", TTSSendLanguage: &off}
+	if direct.TTS().SendLanguage() {
+		t.Fatal("expected direct Config TTSSendLanguage=false to disable SendLanguage()")
 	}
 }
 

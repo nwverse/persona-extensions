@@ -25,6 +25,8 @@ type schema struct {
 	Minimum    *float64              `json:"minimum"`
 	Maximum    *float64              `json:"maximum"`
 	MaxLength  *int                  `json:"maxLength"`
+	MaxItems   *int                  `json:"maxItems"`
+	Section    string                `json:"section"`
 	Unique     bool                  `json:"uniqueItems"`
 	Required   json.RawMessage       `json:"required"`
 	OneOf      []struct{ Const any } `json:"oneOf"`
@@ -66,9 +68,9 @@ func authorManifestOf(t *testing.T) map[string]json.RawMessage {
 // on the addresses the program reaches (networkFields), which permissions.network's config: entries need
 // (extension.Parse refuses them otherwise); every address those patterns allow is a URI with a host. No setting is
 // required: CheckSaved would refuse an old row without it. Keep the copy frozen until the built-in is retired.
-// networkFields are the settings whose address the program reaches: the service, the TTS endpoint, the avatar service
-// and the avatar's LiveKit server (permissions.network's config:<field>:http, ws:// and http:// allowed).
-var networkFields = []string{"url", "tts_url", "avatar_url", "avatar_room_url"}
+// networkFields are the settings whose address the program reaches: the service, the STT endpoint, the TTS endpoint,
+// the avatar service and the avatar's LiveKit server (permissions.network's config:<field>:http, ws:// and http:// allowed).
+var networkFields = []string{"url", "stt_url", "tts_url", "avatar_url", "avatar_room_url"}
 
 func TestConfigWithinBuiltinSchema(t *testing.T) {
 	frozen, err := os.ReadFile("testdata/builtin-config.schema.json")
@@ -106,7 +108,8 @@ func TestConfigWithinBuiltinSchema(t *testing.T) {
 		}
 		if !reflect.DeepEqual(p.Default, b.Default) || p.Pattern != b.Pattern || !reflect.DeepEqual(p.Enum, b.Enum) ||
 			!reflect.DeepEqual(consts(p), consts(b)) || !reflect.DeepEqual(p.Minimum, b.Minimum) ||
-			!reflect.DeepEqual(p.Maximum, b.Maximum) || !reflect.DeepEqual(p.MaxLength, b.MaxLength) || p.Unique != b.Unique {
+			!reflect.DeepEqual(p.Maximum, b.Maximum) || !reflect.DeepEqual(p.MaxLength, b.MaxLength) ||
+			!reflect.DeepEqual(p.MaxItems, b.MaxItems) || p.Section != b.Section || p.Unique != b.Unique {
 			t.Errorf("%s: %+v, the built-in's %+v", at, p, b)
 		}
 		if len(p.Required) > 0 {
@@ -162,7 +165,7 @@ func TestManifestMatchesBuiltinContract(t *testing.T) {
 	if err := json.Unmarshal(authorManifest, &m); err != nil {
 		t.Fatal(err)
 	}
-	if m.ID != voice.ExtensionID || m.Version != "1.1.7" || m.Engines.Protocol != 1 {
+	if m.ID != voice.ExtensionID || m.Version != "1.2.14" || m.Engines.Protocol != 1 {
 		t.Fatalf("id %q version %q protocol %d", m.ID, m.Version, m.Engines.Protocol)
 	}
 	build, ok := strings.CutPrefix(m.Engines.Persona, ">=")
@@ -180,7 +183,7 @@ func TestManifestMatchesBuiltinContract(t *testing.T) {
 	if m.Permissions.HubAPI != nil {
 		t.Error("permissions.hub_api: the package runs on named scopes only")
 	}
-	if want := []string{"kb.read", "agents.read", "agents.control", "machines.read", "assistant.ask", "style.read"}; !slices.Equal(m.Permissions.Hub, want) {
+	if want := []string{"kb.read", "agents.read", "agents.control", "machines.read", "assistant.ask", "style.read", "todos.read"}; !slices.Equal(m.Permissions.Hub, want) {
 		t.Errorf("permissions.hub %v, want %v", m.Permissions.Hub, want)
 	}
 	var want []string
@@ -207,13 +210,13 @@ func TestManifestMatchesBuiltinContract(t *testing.T) {
 		t.Errorf("contributes %v: voice, transcription and events only", m.Contributes)
 	}
 	var names []string
-	for i, s := range m.Secrets {
+	for _, s := range m.Secrets {
 		names = append(names, s.Name)
-		if s.Required != (i == 0) {
-			t.Errorf("secrets %+v: only key is required", m.Secrets)
+		if s.Required {
+			t.Errorf("secrets %+v: no secret is required (pipeline and keyless local endpoints take no key)", m.Secrets)
 		}
 	}
-	if want := []string{"key", "tts_key", "avatar_key", "avatar_room_api_key", "avatar_room_api_secret"}; !slices.Equal(names, want) {
+	if want := []string{"key", "stt_key", "tts_key", "avatar_key", "avatar_room_api_key", "avatar_room_api_secret"}; !slices.Equal(names, want) {
 		t.Errorf("secrets %v, the built-in's names in its order %v", names, want)
 	}
 }
