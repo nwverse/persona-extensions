@@ -1,11 +1,11 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,29 +14,19 @@ import (
 )
 
 const (
-	uiPageAll   = "all"
 	uiPagePanel = "panel"
 
-	scopeAll              = "all"
 	searchFilterThreshold = 8
-	// The hub takes at most 100 choices in a drop-down: all conversations, the one beside the panel, these,
-	// and the one being shown.
-	filterConversationsMost = 97
-	rowsMost                = 290
-	recentWindow            = 7 * 24 * time.Hour
+	rowsMost              = 290
+	recentWindow          = 7 * 24 * time.Hour
 )
 
 type pageState struct {
-	Scope      string      `json:"scope,omitempty"`
-	Query      string      `json:"q,omitempty"`
-	Tab        TabCategory `json:"tab,omitempty"`
-	SelectedID string      `json:"selected_id,omitempty"`
-	// Group is the folded pictures of one source being shown (pictureGroup.ID).
-	Group string `json:"group,omitempty"`
+	Query      string `json:"q,omitempty"`
+	SelectedID string `json:"selected_id,omitempty"`
 }
 
-// App serves both the cross-session nav_page ("all") and the web side_panel ("panel")
-// using one shared collector, preference store, and view builder.
+// App draws the panel beside a conversation: the files that conversation made.
 type App struct {
 	Collector *Collector
 	Store     *PrefsStore
@@ -59,43 +49,41 @@ func (a *App) homeDir() string {
 	return hubUserHome()
 }
 
-// HandleEvent reacts to subscribed hub events ("agent.finished", "todo.changed")
-// by invalidating the in-memory catalog cache and notifying open clients to redraw.
-func (a *App) HandleEvent(_ context.Context, method string, _ json.RawMessage) (any, error) {
-	switch method {
-	case "agent.finished", "todo.changed":
-		if a.Collector != nil {
-			a.Collector.Invalidate()
-		}
-		if a.Hub != nil {
-			_ = a.Hub.Invalidate("")
-		}
+// HandleEvent redraws an open panel when an Agent whose files were looked at finishes.
+func (a *App) HandleEvent(_ context.Context, method string, params json.RawMessage) (any, error) {
+	var ended struct {
+		MachineID string `json:"machine_id"`
+		SessionID string `json:"session_id"`
+	}
+	if method == "agent.finished" && json.Unmarshal(params, &ended) == nil && a.Collector != nil &&
+		a.Collector.Invalidate(Focus{MachineID: ended.MachineID, ID: ended.SessionID}) && a.Hub != nil {
+		_ = a.Hub.Invalidate("")
 	}
 	return struct{}{}, nil
 }
 
-// Render renders either the cross-session nav_page or the web side_panel.
+// focusOf is the conversation the page is shown beside; its zero value is none.
+func focusOf(r *ext.UIRequest) Focus {
+	if r.Conversation == nil {
+		return Focus{}
+	}
+	return Focus{MachineID: r.Conversation.MachineID.String(), ID: r.Conversation.ID.String()}
+}
+
+// Render draws the panel.
 func (a *App) Render(ctx context.Context, r *ext.UIRequest) (*wire.View, error) {
 	var st pageState
 	_ = r.DecodeState(&st)
-	isPanel := r.Contribution == uiPagePanel || r.Placement == wire.PlacementSidePanel
-	return a.renderView(ctx, r, st, isPanel, false), nil
+	return a.renderView(ctx, r, st, false), nil
 }
 
-// Action handles user interactions (search, filter, tabs, open preview, back, pin, hide, restore, refresh).
+// Action handles what the user does in the panel. It only reaches files of the conversation beside it.
 func (a *App) Action(ctx context.Context, r *ext.UIRequest) (*ext.ActionResult, error) {
 	var st pageState
 	_ = r.DecodeState(&st)
-	isPanel := r.Contribution == uiPagePanel || r.Placement == wire.PlacementSidePanel
 	t := textsFor(r.Locale)
-
-	// Carry search box value if present in filter/tab actions.
-	if q, ok := r.Values["q"]; ok && (r.Action == "search" || r.Action == "filter" || r.Action == "tab") {
-		st.Query = strings.TrimSpace(q)
-	}
-
-	var toast string
-	forceRefresh := false
+	id := strings.TrimSpace(r.Values["id"])
+	toast, forceRefresh := "", false
 
 	switch r.Action {
 	case "refresh":
@@ -103,178 +91,123 @@ func (a *App) Action(ctx context.Context, r *ext.UIRequest) (*ext.ActionResult, 
 		toast = t.toastRefreshed
 	case "search":
 		st.Query = strings.TrimSpace(r.Values["q"])
-	case "filter":
-		if scope := strings.TrimSpace(r.Values["scope"]); scope != "" {
-			st.Scope = scope
-			st.SelectedID = ""
-			st.Group = ""
-		}
-	case "tab":
-		if tab := TabCategory(strings.TrimSpace(r.Values["tab"])); tab != "" {
-			st.Tab = tab
-		}
 	case "open":
-		if id := strings.TrimSpace(r.Values["id"]); id != "" {
-			st.SelectedID = id
-		}
-	case "group":
-		st.Group = strings.TrimSpace(r.Values["id"])
+		st.SelectedID = id
 	case "back":
-		if st.SelectedID != "" {
+		st.SelectedID = ""
+	case "pin", "hide", "restore":
+		toast = a.organize(ctx, t, r.Action, id, a.files(ctx, focusOf(r)))
+		if r.Action == "hide" && st.SelectedID == id {
 			st.SelectedID = ""
-		} else {
-			st.Group = ""
-		}
-	case "pin":
-		id := strings.TrimSpace(r.Values["id"])
-		if id != "" && a.Store != nil {
-			pinned, err := a.Store.TogglePin(ctx, id)
-			if err != nil {
-				toast = t.toastSaveFailed
-			} else if pinned {
-				toast = t.toastPinned
-				if a.Collector != nil {
-					a.Collector.Remember(ctx, id)
-				}
-			} else {
-				toast = t.toastUnpinned
-			}
-		}
-	case "hide":
-		id := strings.TrimSpace(r.Values["id"])
-		if id != "" && a.Store != nil {
-			var artAt time.Time
-			if a.Collector != nil {
-				if cat := a.Collector.Cached(); cat != nil {
-					if art, ok := cat.ByID[id]; ok {
-						artAt = art.UpdatedAt
-					}
-				}
-			}
-			if err := a.Store.Hide(ctx, id, artAt); err != nil {
-				toast = t.toastSaveFailed
-			} else {
-				toast = t.toastRemoved
-				if st.SelectedID == id {
-					st.SelectedID = ""
-				}
-			}
-		}
-	case "restore":
-		if a.Store != nil {
-			if err := a.Store.RestoreAll(ctx); err != nil {
-				toast = t.toastSaveFailed
-			} else {
-				toast = t.toastRestored
-			}
 		}
 	}
-
-	v := a.renderView(ctx, r, st, isPanel, forceRefresh)
-	return &ext.ActionResult{View: v, Toast: toast}, nil
+	return &ext.ActionResult{View: a.renderView(ctx, r, st, forceRefresh), Toast: toast}, nil
 }
 
-// Image serves local raster image bytes referenced by preview cards or thumbnails.
-func (a *App) Image(ctx context.Context, r *ext.ImageRequest) (*wire.UIImage, error) {
-	if a.Collector == nil {
-		return nil, &ext.Error{Code: "not_found", Message: "artifact catalog unavailable"}
+func (a *App) files(ctx context.Context, focus Focus) []Artifact {
+	if a.Collector == nil || focus.ID == "" {
+		return nil
 	}
-	cat := a.Collector.Cached()
-	if cat == nil {
-		var err error
-		cat, err = a.Collector.Collect(ctx, false)
-		if err != nil || cat == nil {
-			return nil, &ext.Error{Code: "not_found", Message: "artifact catalog unavailable"}
+	files, _, _ := a.Collector.Show(ctx, focus, false)
+	return files
+}
+
+// organize pins, removes or restores among files and returns what to tell the user.
+func (a *App) organize(ctx context.Context, t *texts, action, id string, files []Artifact) string {
+	if a.Store == nil {
+		return ""
+	}
+	if action == "restore" {
+		ids := make([]string, 0, len(files))
+		for _, art := range files {
+			ids = append(ids, art.ID)
 		}
+		if a.Store.Restore(ctx, ids) != nil {
+			return t.toastSaveFailed
+		}
+		return t.toastRestored
 	}
-	data, mime, err := ReadArtifactImageBytes(cat.ByID, r.Ref, a.homeDir())
+	i := slices.IndexFunc(files, func(art Artifact) bool { return art.ID == id })
+	if i < 0 {
+		return t.toastNotFound
+	}
+	if action == "hide" {
+		if a.Store.Hide(ctx, id, files[i].UpdatedAt) != nil {
+			return t.toastSaveFailed
+		}
+		return t.toastRemoved
+	}
+	switch pinned, err := a.Store.TogglePin(ctx, id); {
+	case err != nil:
+		return t.toastSaveFailed
+	case pinned:
+		return t.toastPinned
+	default:
+		return t.toastUnpinned
+	}
+}
+
+// Image serves the bytes of a picture some looked-at conversation made.
+func (a *App) Image(_ context.Context, r *ext.ImageRequest) (*wire.UIImage, error) {
+	if a.Collector == nil {
+		return nil, &ext.Error{Code: "not_found", Message: "image not available"}
+	}
+	known := map[string]Artifact{}
+	if art, ok := a.Collector.Lookup(strings.TrimPrefix(r.Ref, "artifact:")); ok {
+		known[art.ID] = art
+	}
+	data, mime, err := ReadArtifactImageBytes(known, r.Ref, a.homeDir())
 	if err != nil {
 		return nil, &ext.Error{Code: "not_found", Message: "image not available"}
 	}
 	return ext.Image(mime, data, 300), nil
 }
 
-func (a *App) renderView(ctx context.Context, r *ext.UIRequest, st pageState, isPanel, forceRefresh bool) *wire.View {
+func (a *App) renderView(ctx context.Context, r *ext.UIRequest, st pageState, forceRefresh bool) *wire.View {
 	t := textsFor(r.Locale)
 	now := a.now()
-	if r != nil && r.TZ != "" {
+	if r.TZ != "" {
 		if loc, err := time.LoadLocation(r.TZ); err == nil {
 			now = now.In(loc)
 		}
 	}
-
+	focus := focusOf(r)
+	if focus.ID == "" {
+		// Never another conversation's files instead.
+		return &wire.View{Title: t.title, State: ext.EncodeState(pageState{}), Sections: []wire.Section{{Items: []wire.Component{{
+			Type: wire.ComponentEmpty, Icon: "chat", Title: t.emptyNowhereTitle, Detail: t.emptyNowhereDetail,
+		}}}}}
+	}
 	if a.Collector == nil {
 		return a.emptyErrorView(t, st)
 	}
-	// Beside a conversation the panel opens on it. Another scope, or the page, reads every recent conversation.
-	focus := Focus{}
-	if c := r.Conversation; c != nil && isPanel {
-		focus = Focus{MachineID: c.MachineID.String(), ID: c.ID.String()}
+	files, done, err := a.Collector.Show(ctx, focus, forceRefresh)
+	if errors.Is(err, errGone) && focus.MachineID == "" {
+		return noticeView(t, st, "lock", t.closedTitle, t.closedDetail)
 	}
-	if st.Scope == "" {
-		st.Scope = focus.Scope()
-	}
-	read := focus
-	if st.Scope != focus.Scope() {
-		read = Focus{}
-	}
-	cat, done, err := a.Collector.Show(ctx, read, forceRefresh)
-	if err != nil || cat == nil {
+	if err != nil && len(files) == 0 {
 		return a.emptyErrorView(t, st)
 	}
-
 	var prefs Prefs
 	if a.Store != nil {
 		prefs = a.Store.Load(ctx)
 	}
 
-	// Resolve default scope:
-	// - side_panel defaults to the most recent conversation with artifacts.
-	// - nav_page defaults to "all" (cross-session library).
-	if st.Scope == "" {
-		if isPanel && len(cat.Conversations) > 0 {
-			st.Scope = cat.Conversations[0].ID
-		} else {
-			st.Scope = scopeAll
-		}
-	}
-	if st.Scope != scopeAll && st.Scope != focus.Scope() {
-		found := false
-		for _, g := range cat.Conversations {
-			if g.ID == st.Scope {
-				found = true
-				break
-			}
-		}
-		if !found {
-			if isPanel && len(cat.Conversations) > 0 {
-				st.Scope = cat.Conversations[0].ID
-			} else {
-				st.Scope = scopeAll
-			}
-		}
-	}
-	if st.Tab == "" {
-		st.Tab = TabAll
-	}
-
-	// Detail preview mode.
 	if st.SelectedID != "" {
-		if art, ok := cat.ByID[st.SelectedID]; ok && !prefs.IsHiddenAt(art.ID, art.UpdatedAt) {
-			return a.renderDetailView(t, now, cat, prefs, st, art)
+		for _, art := range files {
+			if art.ID == st.SelectedID && !prefs.IsHiddenAt(art.ID, art.UpdatedAt) {
+				return a.renderDetailView(t, now, prefs, st, art)
+			}
 		}
 		st.SelectedID = ""
 	}
 
-	v := a.renderListView(t, now, cat, prefs, st, focus)
-	if st.Scope == focus.Scope() && !a.Collector.ReadWhole(focus) && st.Group == "" {
-		v.Sections = append(v.Sections, wire.Section{Key: "not_whole", Items: []wire.Component{{Type: wire.ComponentText, Text: t.notWhole, Style: "caption"}}})
-	}
+	v := a.renderListView(t, now, files, prefs, st)
 	if !done {
 		// Files already found stay; an empty list says it is still looking.
 		loading := wire.Section{Key: "reading", Items: []wire.Component{{Type: wire.ComponentLoading, Text: t.reading}}}
-		if len(v.Sections) > 0 && len(v.Sections[0].Items) == 1 && v.Sections[0].Items[0].Type == wire.ComponentEmpty {
-			v.Sections[0] = loading
+		if len(files) == 0 {
+			v.Sections = []wire.Section{loading}
 		} else {
 			v.Sections = append([]wire.Section{loading}, v.Sections...)
 		}
@@ -283,15 +216,20 @@ func (a *App) renderView(ctx context.Context, r *ext.UIRequest, st pageState, is
 }
 
 func (a *App) emptyErrorView(t *texts, st pageState) *wire.View {
+	return noticeView(t, st, "warning", t.errorTitle, t.errorDetail)
+}
+
+// noticeView says why there is no list, with a button to try again.
+func noticeView(t *texts, st pageState, icon, title, detail string) *wire.View {
 	return &wire.View{
 		Title: t.title,
 		State: ext.EncodeState(st),
 		Sections: []wire.Section{{
 			Items: []wire.Component{{
 				Type:   wire.ComponentEmpty,
-				Icon:   "warning",
-				Title:  t.errorTitle,
-				Detail: t.errorDetail,
+				Icon:   icon,
+				Title:  title,
+				Detail: detail,
 				Button: &wire.EmptyButton{
 					Title:  t.refresh,
 					Action: wire.Action{ID: "refresh"},
@@ -301,19 +239,15 @@ func (a *App) emptyErrorView(t *texts, st pageState) *wire.View {
 	}
 }
 
-func (a *App) renderListView(t *texts, now time.Time, cat *Catalog, prefs Prefs, st pageState, focus Focus) *wire.View {
-	// Filter to selected scope and exclude hidden items.
-	var scoped []Artifact
+func (a *App) renderListView(t *texts, now time.Time, files []Artifact, prefs Prefs, st pageState) *wire.View {
+	var listed []Artifact
 	hiddenCount := 0
-	for _, art := range cat.Artifacts {
-		if st.Scope != scopeAll && art.ConversationID != st.Scope && (st.Scope != focus.Scope() || !focus.Holds(art)) {
-			continue
-		}
+	for _, art := range files {
 		if prefs.IsHiddenAt(art.ID, art.UpdatedAt) {
 			hiddenCount++
 			continue
 		}
-		scoped = append(scoped, art)
+		listed = append(listed, art)
 	}
 
 	v := &wire.View{
@@ -321,95 +255,24 @@ func (a *App) renderListView(t *texts, now time.Time, cat *Catalog, prefs Prefs,
 		State:        ext.EncodeState(st),
 		RefreshAfter: 60,
 	}
-
-	// Session switcher dropdown when at least one conversation group exists.
-	if len(cat.Conversations) > 0 || focus.ID != "" {
-		choices := make([]wire.Choice, 0, len(cat.Conversations)+2)
-		if focus.ID != "" {
-			choices = append(choices, wire.Choice{Value: focus.Scope(), Title: t.thisConversation})
-		}
-		choices = append(choices, wire.Choice{
-			Value: scopeAll,
-			Title: t.allConversations,
-		})
-		for i, g := range cat.Conversations {
-			if g.ID == focus.Scope() {
-				continue
-			}
-			// Keep the most recent ones, and always the one being shown.
-			if i >= filterConversationsMost && g.ID != st.Scope {
-				continue
-			}
-			title := truncateRunes(g.Title, 32)
-			choices = append(choices, wire.Choice{
-				Value: g.ID,
-				Title: fmt.Sprintf("%s (%d)", title, g.Count),
-			})
-		}
-		v.Filter = &wire.Filter{
-			Name:    "scope",
-			Title:   t.sessionFilter,
-			Choices: choices,
-			Value:   st.Scope,
-			Action:  wire.Action{ID: "filter"},
-		}
-	}
-
-	// Progressive disclosure: show search and type tabs only when there are more than 8 artifacts
-	// (or when a search/tab filter is already active).
-	showControls := len(scoped) > searchFilterThreshold || st.Query != "" || st.Tab != TabAll
-	if showControls {
+	if len(listed) > searchFilterThreshold || st.Query != "" {
 		v.Search = &wire.Search{
 			Placeholder: t.searchPlaceholder,
 			Value:       st.Query,
 			Action:      wire.Action{ID: "search"},
 		}
-		v.Tabs = &wire.Tabs{
-			Name:   "tab",
-			Value:  string(st.Tab),
-			Action: wire.Action{ID: "tab"},
-			Items: []wire.Tab{
-				{Value: string(TabAll), Title: t.tabAll},
-				{Value: string(TabDoc), Title: t.tabDoc},
-				{Value: string(TabSheet), Title: t.tabSheet},
-				{Value: string(TabImage), Title: t.tabImage},
-				{Value: string(TabWeb), Title: t.tabWeb},
-				{Value: string(TabOther), Title: t.tabOther},
-			},
-		}
 	}
 
-	// Apply search and category filter.
-	qLower := strings.ToLower(strings.TrimSpace(st.Query))
-	var visible []Artifact
-	for _, art := range scoped {
-		if st.Group != "" && (art.Kind != KindImage || pictureSource(art) != st.Group || prefs.IsPinned(art.ID)) {
-			continue
-		}
-		if st.Tab != TabAll && TabOf(art.Kind) != st.Tab {
-			continue
-		}
-		if qLower != "" && !matchesQuery(art, qLower) {
-			continue
-		}
-		visible = append(visible, art)
-	}
-
-	if st.Group != "" && len(visible) == 0 {
-		// Its last picture was pinned, removed or restored elsewhere: back to the whole list.
-		st.Group = ""
-		return a.renderListView(t, now, cat, prefs, st, focus)
-	}
-	if st.Group != "" {
-		return a.renderGroupView(t, now, visible, st)
+	visible := listed
+	if q := strings.ToLower(strings.TrimSpace(st.Query)); q != "" {
+		visible = slices.DeleteFunc(slices.Clone(listed), func(art Artifact) bool {
+			return !strings.Contains(strings.ToLower(art.Title), q)
+		})
 	}
 	if len(visible) == 0 {
 		emptyTitle, emptyDetail := t.emptyTitle, t.emptyDetail
-		if focus.ID != "" && st.Scope == focus.Scope() {
-			emptyTitle, emptyDetail = t.emptyHereTitle, t.emptyHereDetail
-		}
 		icon := "doc"
-		if len(scoped) > 0 {
+		if len(listed) > 0 {
 			emptyTitle, emptyDetail = t.emptyFilterTitle, t.emptyFilterDetail
 			icon = "search"
 		}
@@ -447,19 +310,10 @@ func (a *App) renderListView(t *texts, now time.Time, cat *Catalog, prefs Prefs,
 	}
 
 	pinned = pinned[:min(len(pinned), rowsMost)]
-	// Several pictures of one source are one row; a search and the type tabs list each.
-	entries := make([]listEntry, 0, len(unpinned))
-	if st.Tab == TabAll && qLower == "" {
-		entries = foldPictures(unpinned)
-	} else {
-		for _, art := range unpinned {
-			entries = append(entries, listEntry{Artifact: art})
-		}
-	}
-	// The hub takes at most 300 items on a page; the rest are found by searching or by type.
+	// The hub takes at most 300 items on a page; the rest are found by searching.
 	cut := false
-	if room := max(rowsMost-len(pinned), 0); len(entries) > room {
-		entries, cut = entries[:room], true
+	if room := max(rowsMost-len(pinned), 0); len(unpinned) > room {
+		unpinned, cut = unpinned[:room], true
 	}
 
 	var sections []wire.Section
@@ -476,19 +330,19 @@ func (a *App) renderListView(t *texts, now time.Time, cat *Catalog, prefs Prefs,
 		})
 	}
 
-	foldEarlier := len(scoped) > searchFilterThreshold
+	foldEarlier := len(listed) > searchFilterThreshold
 	cutoff := now.Add(-recentWindow)
 
-	var recent []listEntry
+	var recent []Artifact
 	type monthBucket struct {
 		key   string
 		title string
-		items []listEntry
+		items []Artifact
 	}
 	var buckets []*monthBucket
 	bucketMap := make(map[string]*monthBucket)
 
-	for _, art := range entries {
+	for _, art := range unpinned {
 		if !foldEarlier || art.UpdatedAt.IsZero() || !art.UpdatedAt.Before(cutoff) {
 			recent = append(recent, art)
 			continue
@@ -509,8 +363,8 @@ func (a *App) renderListView(t *texts, now time.Time, cat *Catalog, prefs Prefs,
 
 	if len(recent) > 0 {
 		items := make([]wire.Component, 0, len(recent))
-		for _, entry := range recent {
-			items = append(items, a.entryRow(t, now, entry))
+		for _, art := range recent {
+			items = append(items, a.artifactRow(t, now, art, false))
 		}
 		secTitle := ""
 		if len(pinned) > 0 || len(buckets) > 0 {
@@ -525,14 +379,12 @@ func (a *App) renderListView(t *texts, now time.Time, cat *Catalog, prefs Prefs,
 
 	for _, b := range buckets {
 		items := make([]wire.Component, 0, len(b.items))
-		files := 0
-		for _, entry := range b.items {
-			items = append(items, a.entryRow(t, now, entry))
-			files += max(len(entry.Pictures), 1)
+		for _, art := range b.items {
+			items = append(items, a.artifactRow(t, now, art, false))
 		}
 		sections = append(sections, wire.Section{
 			Key:         "earlier_" + b.key,
-			Title:       fmt.Sprintf("%s (%d)", b.title, files),
+			Title:       fmt.Sprintf("%s (%d)", b.title, len(b.items)),
 			Collapsible: wire.SectionFoldFlagTrue,
 			Collapsed:   wire.SectionFoldFlagTrue,
 			Items:       items,
@@ -573,102 +425,8 @@ func fitRowLimits(sections []wire.Section) {
 	}
 }
 
-// listEntry is one row of the list: a file, or the pictures of one source folded into one, dated as the newest.
-type listEntry struct {
-	Artifact
-	Pictures []Artifact
-}
-
-// foldFrom is how many pictures of one source fold into a row.
-const foldFrom = 3
-
-// pictureSource names what made a picture: the task, else the Agent session, else the conversation. It is opaque, as
-// an artifact's ID is.
-func pictureSource(art Artifact) string {
-	source := "chat\x00" + art.ConversationID
-	switch {
-	case art.SourceTodoID != "":
-		source = "task\x00" + art.SourceTodoID
-	case art.SourceSessionID != "":
-		source = "session\x00" + art.SourceSessionMachine + "\x00" + art.SourceSessionID
-	}
-	return MakeArtifactID("pictures", source)
-}
-
-// foldPictures keeps the order of items, newest first: a group stands where its newest picture was.
-func foldPictures(items []Artifact) []listEntry {
-	groups := map[string][]Artifact{}
-	for _, art := range items {
-		if art.Kind == KindImage {
-			source := pictureSource(art)
-			groups[source] = append(groups[source], art)
-		}
-	}
-	out := make([]listEntry, 0, len(items))
-	for _, art := range items {
-		if art.Kind != KindImage {
-			out = append(out, listEntry{Artifact: art})
-			continue
-		}
-		switch group := groups[pictureSource(art)]; {
-		case len(group) < foldFrom:
-			out = append(out, listEntry{Artifact: art})
-		case group[0].ID == art.ID:
-			out = append(out, listEntry{Artifact: art, Pictures: group})
-		}
-	}
-	return out
-}
-
-func (t *texts) pictureGroupName(art Artifact) string {
-	name := cmp.Or(strings.TrimSpace(art.SourceTitle), strings.TrimSpace(art.ConversationTitle), t.previewSelf)
-	return truncateRunes(name, 44)
-}
-
-func (a *App) entryRow(t *texts, now time.Time, entry listEntry) wire.Component {
-	if len(entry.Pictures) == 0 {
-		return a.artifactRow(t, now, entry.Artifact, false)
-	}
-	source := pictureSource(entry.Artifact)
-	row := wire.Component{
-		Type:     wire.ComponentRow,
-		Key:      source,
-		Title:    fmt.Sprintf(t.pictureGroup, t.pictureGroupName(entry.Artifact), len(entry.Pictures)),
-		Subtitle: t.relativeTime(now, entry.UpdatedAt),
-		// The badge keeps the count in sight where a phone cuts the title.
-		Badge:  &wire.Badge{Text: fmt.Sprintf(t.pictureCount, len(entry.Pictures)), Color: kindColor(KindImage)},
-		Action: &wire.Action{ID: "group", Values: map[string]string{"id": source}},
-		Icon:   kindIcon(KindImage), IconColor: kindColor(KindImage),
-	}
-	for _, art := range entry.Pictures {
-		if art.IsLocal && !art.Missing && !art.Unreadable && isPreviewableRasterExt(art.Extension) {
-			row.Thumbnail, row.Icon, row.IconColor = &wire.Thumbnail{Ref: "artifact:" + art.ID, Aspect: wire.ThumbnailAspectSquare}, "", ""
-			break
-		}
-	}
-	return row
-}
-
-// renderGroupView is a folded row opened: every picture of the source, with the usual rows.
-func (a *App) renderGroupView(t *texts, now time.Time, pictures []Artifact, st pageState) *wire.View {
-	name, count := t.pictureGroupName(pictures[0]), len(pictures)
-	items := make([]wire.Component, 0, len(pictures))
-	for _, art := range pictures[:min(count, rowsMost)] {
-		items = append(items, a.artifactRow(t, now, art, false))
-	}
-	sections := []wire.Section{
-		{Key: "nav", Items: []wire.Component{{Type: wire.ComponentButton, Title: t.back, Action: &wire.Action{ID: "back"}}}},
-		{Key: "pictures", Title: fmt.Sprintf(t.pictureGroup, name, count), Items: items},
-	}
-	fitRowLimits(sections)
-	return &wire.View{Title: name, State: ext.EncodeState(st), RefreshAfter: 60, Sections: sections}
-}
-
 func (a *App) artifactRow(t *texts, now time.Time, art Artifact, pinned bool) wire.Component {
 	var parts []string
-	if strings.TrimSpace(art.SourceTitle) != "" {
-		parts = append(parts, fmt.Sprintf(t.fromSource, truncateRunes(art.SourceTitle, 28)))
-	}
 	if !art.IsLocal && strings.TrimSpace(art.MachineName) != "" {
 		parts = append(parts, fmt.Sprintf(t.onComputer, art.MachineName))
 	}
@@ -705,13 +463,6 @@ func (a *App) artifactRow(t *texts, now time.Time, art Artifact, pinned bool) wi
 			},
 		},
 	}
-	if openTarget, openLabel := sourceOpenAction(t, art); openTarget != "" {
-		actions = append(actions, wire.RowAction{
-			Title:  openLabel,
-			Icon:   "chat",
-			Action: wire.Action{ID: "open_src_" + art.ID, Open: openTarget},
-		})
-	}
 	actions = append(actions, wire.RowAction{
 		Title:  t.actionRemove,
 		Role:   "destructive",
@@ -740,21 +491,16 @@ func (a *App) artifactRow(t *texts, now time.Time, art Artifact, pinned bool) wi
 	return row
 }
 
-func (a *App) renderDetailView(t *texts, now time.Time, cat *Catalog, prefs Prefs, st pageState, art Artifact) *wire.View {
-	preview, _ := ReadArtifactPreview(cat.ByID, art.ID, a.homeDir())
+func (a *App) renderDetailView(t *texts, now time.Time, prefs Prefs, st pageState, art Artifact) *wire.View {
+	preview, _ := ReadArtifactPreview(map[string]Artifact{art.ID: art}, art.ID, a.homeDir())
 	pinned := prefs.IsPinned(art.ID)
 
-	sourceVal := art.SourceTitle
-	if strings.TrimSpace(sourceVal) == "" {
-		sourceVal = t.previewSelf
-	}
 	computerVal := t.previewThisHost
 	if !art.IsLocal && strings.TrimSpace(art.MachineName) != "" {
 		computerVal = art.MachineName
 	}
 
 	facts := []wire.Fact{
-		{Label: t.previewSource, Value: truncateRunes(sourceVal, 60), Icon: "chat"},
 		{Label: t.previewComputer, Value: computerVal, Icon: "folder"},
 	}
 	if !art.UpdatedAt.IsZero() {
@@ -941,13 +687,6 @@ func (a *App) renderDetailView(t *texts, now time.Time, cat *Catalog, prefs Pref
 			},
 		},
 	})
-	if openTarget, openLabel := sourceOpenAction(t, art); openTarget != "" {
-		actionItems = append(actionItems, wire.Component{
-			Type:   wire.ComponentButton,
-			Title:  openLabel,
-			Action: &wire.Action{ID: "open_detail_src_" + art.ID, Open: openTarget},
-		})
-	}
 	pinTitle := t.actionPin
 	if pinned {
 		pinTitle = t.actionUnpin
@@ -996,29 +735,6 @@ func hiddenRestoreSection(t *texts, hiddenCount int) wire.Section {
 			},
 		},
 	}
-}
-
-func sourceOpenAction(t *texts, art Artifact) (string, string) {
-	if art.SourceSessionMachine != "" && art.SourceSessionID != "" {
-		target := "persona://session/" + url.PathEscape(art.SourceSessionMachine) + "/" + url.PathEscape(art.SourceSessionID)
-		if wire.CheckExtensionOpen(target) == nil {
-			return target, t.actionOpenSession
-		}
-	}
-	if art.SourceTodoID != "" {
-		target := "persona://task/" + url.PathEscape(art.SourceTodoID)
-		if wire.CheckExtensionOpen(target) == nil {
-			return target, t.actionOpenTask
-		}
-	}
-	return "", ""
-}
-
-func matchesQuery(art Artifact, qLower string) bool {
-	return strings.Contains(strings.ToLower(art.Title), qLower) ||
-		strings.Contains(strings.ToLower(art.SourceTitle), qLower) ||
-		strings.Contains(strings.ToLower(art.ConversationTitle), qLower) ||
-		strings.Contains(strings.ToLower(art.MachineName), qLower)
 }
 
 func isPreviewableRasterExt(extName string) bool {

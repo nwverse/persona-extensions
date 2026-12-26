@@ -1,12 +1,15 @@
 package main
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
+	"maps"
+	"net/url"
 	"path"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 )
@@ -25,42 +28,13 @@ const (
 	KindArchive ArtifactKind = "archive"
 )
 
-// TabCategory maps artifacts into the top filter tabs shown on long lists.
-type TabCategory string
-
-const (
-	TabAll   TabCategory = "all"
-	TabDoc   TabCategory = "doc"
-	TabSheet TabCategory = "sheet"
-	TabImage TabCategory = "image"
-	TabWeb   TabCategory = "web"
-	TabOther TabCategory = "other"
-)
-
-// TabOf returns the filter tab for a deliverable kind.
-func TabOf(k ArtifactKind) TabCategory {
-	switch k {
-	case KindPDF, KindDoc, KindSlide:
-		return TabDoc
-	case KindSheet:
-		return TabSheet
-	case KindImage:
-		return TabImage
-	case KindWeb:
-		return TabWeb
-	default:
-		return TabOther
-	}
-}
-
 // HomeAliases holds the Hub user's lexical home directory and its symlink-resolved real home
 // directory (for example /home/alice -> /data00/home/alice) so both spellings deduplicate and
 // share the exact same allowlist checks.
 type HomeAliases struct {
 	Home     string // slash-cleaned lexical home, e.g. "/home/alice"
 	RealHome string // slash-cleaned EvalSymlinks home, e.g. "/data00/home/alice"
-	// GuessMount also takes /<mount><Home> for the home. The sandbox cannot resolve the home's symlink, so it is set
-	// there until an unsandboxed run has recorded the real one.
+	// GuessMount also takes /<mount><Home> for the home: the sandbox cannot resolve the home's symlink.
 	GuessMount bool
 }
 
@@ -83,15 +57,6 @@ func NewHomeAliases(homeDir string) HomeAliases {
 		realPath = strings.TrimRight(filepath.ToSlash(filepath.Clean(resolved)), "/")
 	}
 	return HomeAliases{Home: lex, RealHome: realPath, GuessMount: realPath == lex && sandboxed()}
-}
-
-// WithRecordedRealHome uses the real home an unsandboxed run recorded for the same home when this process, in the
-// sandbox, cannot resolve it.
-func (h HomeAliases) WithRecordedRealHome(home, realHome string) HomeAliases {
-	if h.GuessMount && home == h.Home && realHome != "" {
-		h.RealHome, h.GuessMount = realHome, false
-	}
-	return h
 }
 
 // CanonicalHome returns the home prefix used for deduplication: the lexical one, the only spelling known both inside
@@ -133,28 +98,21 @@ func (h HomeAliases) RelativeToHome(cleanSlashPath string) ([]string, bool) {
 	return nil, false
 }
 
-// Artifact is one deduplicated deliverable produced in a Persona conversation or Agent session.
-// Only metadata is persisted in extension storage; file contents are never stored.
+// Artifact is one deliverable of a conversation. The same file in two conversations has the same ID in both.
 type Artifact struct {
-	ID                   string       `json:"id"`
-	Title                string       `json:"title"`
-	Path                 string       `json:"path"`
-	CanonicalPath        string       `json:"canon"`
-	Kind                 ArtifactKind `json:"kind"`
-	Extension            string       `json:"ext"`
-	MachineID            string       `json:"mid,omitempty"`
-	MachineName          string       `json:"mname,omitempty"`
-	IsLocal              bool         `json:"local,omitempty"`
-	ConversationID       string       `json:"cid,omitempty"`
-	ConversationTitle    string       `json:"ctitle,omitempty"`
-	SourceTitle          string       `json:"src,omitempty"` // Empty when produced directly by Persona.
-	SourceSessionMachine string       `json:"smid,omitempty"`
-	SourceSessionID      string       `json:"ssid,omitempty"`
-	SourceTodoID         string       `json:"tid,omitempty"`
-	UpdatedAt            time.Time    `json:"at,omitzero"`
-	UpdateCount          int          `json:"n,omitempty"`
-	Missing              bool         `json:"-"` // Computed dynamically on local disk check.
-	Unreadable           bool         `json:"-"` // The sandbox hides the file; nothing is known about it.
+	ID            string
+	Title         string
+	Path          string
+	CanonicalPath string
+	Kind          ArtifactKind
+	Extension     string
+	MachineID     string
+	MachineName   string
+	IsLocal       bool
+	UpdatedAt     time.Time
+	UpdateCount   int
+	Missing       bool // Computed dynamically on local disk check.
+	Unreadable    bool // The sandbox hides the file; nothing is known about it.
 }
 
 // MakeArtifactID builds a stable opaque identifier from computer and canonical path.
@@ -537,11 +495,13 @@ func ClassifyPathWithHome(raw string, explicit bool, ha HomeAliases, allowRemote
 // PathMention is one file path candidate extracted from reply text or closeout lines.
 type PathMention struct {
 	Path     string
-	Explicit bool
+	Explicit bool // a "file:" line
+	Linked   bool // a Markdown link or picture, which opens the file
 }
 
 var (
 	reFileLine     = regexp.MustCompile(`(?im)^\s*(?:[-*]\s*)?(?:file:\s*|artifact:\s*(?:file|doc)\s+)(\S.+?)\s*$`)
+	reLinkedPath   = regexp.MustCompile(`\]\((?:<(?:file://)?((?:~/|/)[^>\n]+)>|(?:file://)?((?:~/|/)[^\s)]+))[^)\n]*\)`)
 	reFileURL      = regexp.MustCompile(`file://(/[^\s)\]"'<>]+)`)
 	reBacktickPath = regexp.MustCompile("`((?:~/|/)[^`\\s]+\\.[A-Za-z0-9]{1,8})`")
 	reInlinePath   = regexp.MustCompile(`(?:^|[\s(\[（])((?:~/|/)[A-Za-z0-9_.\-/~]+?\.(?:pdf|md|markdown|docx|doc|rtf|pages|xlsx|xls|csv|tsv|numbers|pptx|ppt|key|png|jpg|jpeg|webp|gif|svg|heic|html|htm|mp4|mov|webm|mp3|m4a|wav|zip|tar\.gz|tgz))(?:$|[\s)\].,;:!?，。；！）])`)
@@ -583,6 +543,19 @@ func ExtractDeliverablePathsForHome(text string, ha HomeAliases) []PathMention {
 	for _, m := range reFileLine.FindAllStringSubmatch(text, -1) {
 		add(m[1], true)
 	}
+	for _, m := range reLinkedPath.FindAllStringSubmatch(text, -1) {
+		linked := m[1] + m[2]
+		if decoded, err := url.PathUnescape(linked); err == nil {
+			linked = decoded
+		}
+		add(linked, false)
+		canon := CanonicalizePathForHome(linked, ha)
+		for i := range out {
+			if out[i].Path == canon {
+				out[i].Linked = true
+			}
+		}
+	}
 	for _, m := range reFileURL.FindAllStringSubmatch(text, -1) {
 		add(m[1], false)
 	}
@@ -595,90 +568,26 @@ func ExtractDeliverablePathsForHome(text string, ha HomeAliases) []PathMention {
 	return out
 }
 
-// MergeArtifacts deduplicates candidates by (machine_id, canonical_path), keeping the latest timestamp,
-// counting updates, and sorting newest first.
-func MergeArtifacts(candidates []Artifact) []Artifact {
-	byKey := make(map[string]Artifact, len(candidates))
-	for _, c := range candidates {
-		if c.CanonicalPath == "" {
-			continue
-		}
-		if c.ID == "" {
-			c.ID = MakeArtifactID(c.MachineID, c.CanonicalPath)
-		}
-		if c.Title == "" {
-			c.Title = filepath.Base(c.CanonicalPath)
-		}
-		if c.UpdateCount <= 0 {
-			c.UpdateCount = 1
-		}
-		prev, exists := byKey[c.ID]
-		if !exists {
-			byKey[c.ID] = c
-			continue
-		}
-		merged := prev
-		if c.UpdatedAt.After(prev.UpdatedAt) {
-			merged = c
-			if merged.SourceTitle == "" {
-				merged.SourceTitle = prev.SourceTitle
-			}
-			if merged.ConversationID == "" {
-				merged.ConversationID = prev.ConversationID
-				merged.ConversationTitle = prev.ConversationTitle
-			}
-			if merged.SourceSessionID == "" {
-				merged.SourceSessionMachine = prev.SourceSessionMachine
-				merged.SourceSessionID = prev.SourceSessionID
-			}
-			if merged.SourceTodoID == "" {
-				merged.SourceTodoID = prev.SourceTodoID
-			}
-			if merged.MachineName == "" {
-				merged.MachineName = prev.MachineName
-			}
-			if !merged.IsLocal && prev.IsLocal {
-				merged.IsLocal = true
-			}
-		} else {
-			if merged.SourceTitle == "" && c.SourceTitle != "" {
-				merged.SourceTitle = c.SourceTitle
-			}
-			if merged.ConversationID == "" && c.ConversationID != "" {
-				merged.ConversationID = c.ConversationID
-				merged.ConversationTitle = c.ConversationTitle
-			}
-			if merged.SourceSessionID == "" && c.SourceSessionID != "" {
-				merged.SourceSessionMachine = c.SourceSessionMachine
-				merged.SourceSessionID = c.SourceSessionID
-			}
-			if merged.SourceTodoID == "" && c.SourceTodoID != "" {
-				merged.SourceTodoID = c.SourceTodoID
-			}
-			if merged.MachineName == "" && c.MachineName != "" {
-				merged.MachineName = c.MachineName
-			}
-		}
-		if !c.UpdatedAt.Equal(prev.UpdatedAt) {
-			merged.UpdateCount = max(prev.UpdateCount, c.UpdateCount) + 1
-		} else {
-			merged.UpdateCount = max(prev.UpdateCount, c.UpdateCount)
-		}
-		byKey[c.ID] = merged
+// addArtifact puts art in files, or counts it as an update of the file already there.
+func addArtifact(files map[string]Artifact, art Artifact) {
+	prev, ok := files[art.ID]
+	if !ok {
+		files[art.ID] = art
+		return
 	}
+	if art.UpdatedAt.Equal(prev.UpdatedAt) {
+		return
+	}
+	if art.UpdatedAt.Before(prev.UpdatedAt) {
+		art.UpdatedAt = prev.UpdatedAt
+	}
+	art.UpdateCount = prev.UpdateCount + 1
+	files[art.ID] = art
+}
 
-	out := make([]Artifact, 0, len(byKey))
-	for _, a := range byKey {
-		out = append(out, a)
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if !out[i].UpdatedAt.Equal(out[j].UpdatedAt) {
-			return out[i].UpdatedAt.After(out[j].UpdatedAt)
-		}
-		if out[i].Title != out[j].Title {
-			return out[i].Title < out[j].Title
-		}
-		return out[i].ID < out[j].ID
+// sortedArtifacts lists files newest first.
+func sortedArtifacts(files map[string]Artifact) []Artifact {
+	return slices.SortedFunc(maps.Values(files), func(a, b Artifact) int {
+		return cmp.Or(b.UpdatedAt.Compare(a.UpdatedAt), strings.Compare(a.Title, b.Title), strings.Compare(a.ID, b.ID))
 	})
-	return out
 }

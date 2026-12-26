@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
@@ -33,20 +32,22 @@ func messagesNaming(at time.Time, paths ...string) *fakeHubSource {
 		msgs = append(msgs, wire.AssistantMessage{Seq: i + 1, At: at, Role: "assistant", Text: "file: " + p})
 	}
 	return &fakeHubSource{
-		convs: []wire.AssistantConversation{{ID: "conv", Title: "Trip", Updated: at}},
-		msgs:  map[string][]wire.AssistantMessage{"conv": msgs},
+		msgs: map[string][]wire.AssistantMessage{"conv": msgs},
 	}
+}
+
+func filesOf(t *testing.T, c *Collector) []Artifact {
+	t.Helper()
+	files, done, err := c.Show(context.Background(), Focus{ID: "conv"}, false)
+	if err != nil || !done {
+		t.Fatalf("reading: done=%v, %v", done, err)
+	}
+	return files
 }
 
 func viewJSON(t *testing.T, app *App, state pageState) string {
 	t.Helper()
-	view, err := app.Render(context.Background(), &ext.UIRequest{
-		UIParams: wire.UIParams{Contribution: uiPageAll, Locale: "en", State: ext.EncodeState(state)},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertValidExtensionView(t, view)
+	view := panel(t, app, tripChat, state, "", nil)
 	out, err := json.Marshal(view)
 	if err != nil {
 		t.Fatal(err)
@@ -77,16 +78,13 @@ func TestSandboxedFilesAreUnreadableNotMissing(t *testing.T) {
 		filepath.Join(scratch, "plan.md"), filepath.Join(scratch, "map.png"), filepath.Join(scratch, "ticket.pdf"))
 	open := func() (*App, map[string]string) {
 		clock := func() time.Time { return now }
-		app := &App{Collector: NewCollectorWithStores(src, nil, nil, "", clock), Now: clock}
-		cat, err := app.Collector.Collect(context.Background(), true)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(cat.Artifacts) != 3 {
-			t.Fatalf("listed %d artifacts, want all 3: %+v", len(cat.Artifacts), cat.Artifacts)
+		app := &App{Collector: NewCollector(src, "", clock), Now: clock}
+		files := filesOf(t, app.Collector)
+		if len(files) != 3 {
+			t.Fatalf("listed %d artifacts, want all 3: %+v", len(files), files)
 		}
 		ids := map[string]string{}
-		for _, a := range cat.Artifacts {
+		for _, a := range files {
 			ids[a.Title] = a.ID
 		}
 		return app, ids
@@ -133,12 +131,9 @@ func TestSandboxFoldsHomeSpellingsItCannotResolve(t *testing.T) {
 		"/data00/home/alex-example/.persona/assistant/.scratch/plan.md",
 		"~/.persona/assistant/.scratch/plan.md",
 		"/data00/home/someone-else/trip/plan.md")
-	cat, err := NewCollector(src, func() time.Time { return now }).Collect(context.Background(), true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	files := filesOf(t, NewCollector(src, "", func() time.Time { return now }))
 	var got []string
-	for _, a := range cat.Artifacts {
+	for _, a := range files {
 		got = append(got, a.Path)
 	}
 	slices.Sort(got)
@@ -165,35 +160,32 @@ func TestSandboxToggleKeepsOneEntryAndItsPin(t *testing.T) {
 		t.Fatal(err)
 	}
 	storage := newFakeStorage()
-	open := func(paths ...string) (*Catalog, *PrefsStore) {
+	open := func(paths ...string) ([]Artifact, *PrefsStore) {
 		prefs := NewPrefsStore(storage, clock)
-		cat, err := NewCollectorWithStores(messagesNaming(now, paths...), NewIndexStore(storage), prefs, "", clock).Collect(context.Background(), true)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return cat, prefs
+		return filesOf(t, NewCollector(messagesNaming(now, paths...), "", clock)), prefs
 	}
 	viaLink, viaReal := filepath.Join(link, "trip", "plan.md"), filepath.Join(disk, "trip", "plan.md")
 
 	enterSandbox(t, link)
-	cat, prefs := open(viaLink)
-	if len(cat.Artifacts) != 1 {
-		t.Fatalf("sandboxed first run: %+v", cat.Artifacts)
+	files, prefs := open(viaLink)
+	if len(files) != 1 {
+		t.Fatalf("sandboxed first run: %+v", files)
 	}
-	id := cat.Artifacts[0].ID
+	id := files[0].ID
 	if _, err := prefs.TogglePin(context.Background(), id); err != nil {
 		t.Fatal(err)
 	}
 	for _, step := range []struct {
 		name  string
 		enter func(*testing.T, string)
-	}{{"sandbox off", leaveSandbox}, {"sandbox on again", enterSandbox}} {
+		paths []string
+	}{{"sandbox off", leaveSandbox, []string{viaReal, viaLink}}, {"sandbox on again", enterSandbox, []string{viaLink}}} {
 		step.enter(t, link)
-		cat, prefs = open(viaReal, viaLink)
-		if len(cat.Artifacts) != 1 || cat.Artifacts[0].ID != id {
-			t.Fatalf("%s: want the same single entry %s, got %+v", step.name, id, cat.Artifacts)
+		files, prefs = open(step.paths...)
+		if len(files) != 1 || files[0].ID != id {
+			t.Fatalf("%s: want the same single entry %s, got %+v", step.name, id, files)
 		}
-		if !prefs.Load(context.Background()).IsPinned(cat.Artifacts[0].ID) {
+		if !prefs.Load(context.Background()).IsPinned(files[0].ID) {
 			t.Fatalf("%s: the pin was lost", step.name)
 		}
 	}

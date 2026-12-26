@@ -1,6 +1,6 @@
-// Command artifacts is an optional Persona extension that collects deliverables produced across
-// Persona conversations and dispatched Agent sessions (documents, spreadsheets, images, PDFs,
-// web pages, and archives) while excluding source edits, logs, and credentials.
+// Command artifacts is an optional Persona extension: a panel beside a conversation with the deliverables that
+// conversation made (documents, spreadsheets, images, PDFs, web pages, archives), without source edits, logs or
+// credentials.
 package main
 
 import (
@@ -45,18 +45,12 @@ func configure(app *App, init *ext.Init, hub *ext.Hub) error {
 	}
 	app.Hub = hub
 	app.Store = NewPrefsStore(hub, nil)
-	indexStore := NewIndexStore(hub)
-	app.Collector = NewCollectorWithStores(newRealHubSource(hub, baseURL, token), indexStore, app.Store, "", nil)
+	app.Collector = NewCollector(newRealHubSource(hub, baseURL, token), "", nil)
 	app.Collector.changed = func() { _ = hub.Invalidate("") }
 	return nil
 }
 
 func program(app *App) ext.Program {
-	page := ext.Page{
-		Render: app.Render,
-		Action: app.Action,
-		Image:  app.Image,
-	}
 	return ext.Program{
 		ID:       "artifacts",
 		Version:  version,
@@ -68,8 +62,7 @@ func program(app *App) ext.Program {
 			"event": app.HandleEvent,
 		},
 		UI: map[string]ext.Page{
-			uiPageAll:   page,
-			uiPagePanel: page,
+			uiPagePanel: {Render: app.Render, Action: app.Action, Image: app.Image},
 		},
 	}
 }

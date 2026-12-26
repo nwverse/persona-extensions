@@ -1,11 +1,8 @@
 package main
 
 import (
-	"bytes"
-	"compress/gzip"
 	"context"
 	"encoding/json"
-	"io"
 	"slices"
 	"sort"
 	"sync"
@@ -15,13 +12,7 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
-const (
-	prefsStorageKey       = "prefs"
-	indexStorageKey       = "index"
-	maxPersistedArtifacts = 280
-	maxIndexJSONBytes     = 8 << 20
-	maxIndexStorageBytes  = 58 << 10 // Safely under the 64 KiB Hub storage value limit.
-)
+const prefsStorageKey = "prefs"
 
 // Prefs holds user organization choices persisted in the extension's own Hub storage.
 // Original files on disk are never modified or deleted.
@@ -76,18 +67,10 @@ func (p Prefs) IsPinned(id string) bool {
 	return false
 }
 
-func (p Prefs) PinnedSet() map[string]bool {
-	out := make(map[string]bool, len(p.Pinned))
-	for _, entry := range p.Pinned {
-		out[entry.ID] = true
-	}
-	return out
-}
-
 // IsHiddenAt reports whether artifact id is currently removed from the list.
 // Policy: removing an item keeps it hidden across routine re-scans; it only reappears if
 // the file is genuinely updated at a strictly newer timestamp (updatedAt.After(hiddenAt)),
-// or when the user chooses Restore all.
+// or when the user restores it.
 func (p Prefs) IsHiddenAt(id string, updatedAt time.Time) bool {
 	hiddenAt, ok := p.Hidden[id]
 	if !ok {
@@ -196,10 +179,12 @@ func (s *PrefsStore) Hide(ctx context.Context, id string, artUpdatedAt time.Time
 	})
 }
 
-// RestoreAll clears all hidden artifact IDs so removed items appear again.
-func (s *PrefsStore) RestoreAll(ctx context.Context) error {
+// Restore puts the removed files with these IDs back; those removed in other conversations stay removed.
+func (s *PrefsStore) Restore(ctx context.Context, ids []string) error {
 	return s.mutate(ctx, func(p *Prefs) {
-		p.Hidden = nil
+		for _, id := range ids {
+			delete(p.Hidden, id)
+		}
 	})
 }
 
@@ -286,221 +271,4 @@ func (s *PrefsStore) mutate(ctx context.Context, fn func(*Prefs)) error {
 		return nil
 	}
 	return lastErr
-}
-
-// PersistedIndex stores incremental artifact metadata (never file contents) in Hub storage
-// so older deliverables survive session turnover and extension restarts.
-type PersistedIndex struct {
-	Version      int       `json:"v"`
-	BackfilledAt time.Time `json:"backfilled_at,omitzero"`
-	UpdatedAt    time.Time `json:"updated_at,omitzero"`
-	// Home and RealHome are the home's two spellings as an unsandboxed run resolved them.
-	Home      string     `json:"home,omitempty"`
-	RealHome  string     `json:"real_home,omitempty"`
-	Artifacts []Artifact `json:"artifacts,omitempty"`
-}
-
-// IndexStore persists and loads PersistedIndex under the declared "index" Hub storage key.
-type IndexStore struct {
-	backend     storageBackend
-	maxItems    int
-	maxRawBytes int
-
-	mu     sync.Mutex
-	loaded bool
-	rev    string
-	index  PersistedIndex
-}
-
-func NewIndexStore(backend storageBackend) *IndexStore {
-	return &IndexStore{
-		backend:     backend,
-		maxItems:    maxPersistedArtifacts,
-		maxRawBytes: maxIndexStorageBytes,
-	}
-}
-
-// Load returns the persisted artifact metadata index, reading from Hub storage on first call.
-func (s *IndexStore) Load(ctx context.Context) PersistedIndex {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.loaded {
-		return cloneIndex(s.index)
-	}
-	if s.backend != nil {
-		if entry, err := s.backend.StorageGet(ctx, indexStorageKey); err == nil {
-			s.rev = entry.Revision
-			if raw, decErr := ext.StorageValue(entry.Data); decErr == nil && len(raw) > 0 {
-				if idx, err := unpackIndex(raw); err == nil {
-					s.index = idx
-				}
-			}
-		}
-	}
-	if s.index.Version == 0 {
-		s.index.Version = 1
-	}
-	s.loaded = true
-	return cloneIndex(s.index)
-}
-
-// Save trims unpinned entries to fit maxItems and maxRawBytes (never evicting pinned artifacts)
-// and persists the index via a CAS storage transaction.
-func (s *IndexStore) Save(ctx context.Context, idx PersistedIndex, pinned map[string]bool) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	idx.Version = 1
-	idx.Artifacts = EnforceIndexCap(idx.Artifacts, pinned, s.maxItems)
-
-	raw, trimmed, err := marshalBoundedIndex(idx, pinned, s.maxRawBytes)
-	if err != nil {
-		return err
-	}
-	idx.Artifacts = trimmed
-
-	if s.backend == nil {
-		s.loaded = true
-		s.index = cloneIndex(idx)
-		return nil
-	}
-
-	encoded, err := ext.StorageBytes(raw)
-	if err != nil {
-		return err
-	}
-
-	var lastErr error
-	for attempt := 0; attempt < 3; attempt++ {
-		if !s.loaded || attempt > 0 {
-			if entry, getErr := s.backend.StorageGet(ctx, indexStorageKey); getErr == nil {
-				s.rev = entry.Revision
-			} else {
-				s.rev = ""
-			}
-			s.loaded = true
-		}
-		req, err := s.backend.StorageRequest(ctx)
-		if err != nil {
-			return err
-		}
-		op := wire.StorageOperation{
-			Kind: "put",
-			Key:  indexStorageKey,
-			Data: encoded,
-		}
-		if s.rev != "" {
-			op.Revision = ext.StorageRevision(s.rev)
-		}
-		res, err := s.backend.StorageTransaction(ctx, wire.StorageTransactionParams{
-			RequestID:  req.RequestID,
-			Operations: []wire.StorageOperation{op},
-		})
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		s.index = cloneIndex(idx)
-		if len(res.Items) > 0 && res.Items[0].Revision != "" {
-			s.rev = res.Items[0].Revision
-		}
-		return nil
-	}
-	return lastErr
-}
-
-// EnforceIndexCap keeps all pinned artifacts without eviction and retains the most recently
-// updated unpinned artifacts up to limit.
-func EnforceIndexCap(items []Artifact, pinned map[string]bool, limit int) []Artifact {
-	if limit <= 0 || len(items) <= limit {
-		return slices.Clone(items)
-	}
-	var keptPinned, unpinned []Artifact
-	for _, a := range items {
-		if pinned[a.ID] {
-			keptPinned = append(keptPinned, a)
-		} else {
-			unpinned = append(unpinned, a)
-		}
-	}
-	rem := limit - len(keptPinned)
-	if rem < 0 {
-		rem = 0
-	}
-	if len(unpinned) > rem {
-		unpinned = unpinned[:rem]
-	}
-	out := make([]Artifact, 0, len(keptPinned)+len(unpinned))
-	out = append(out, keptPinned...)
-	out = append(out, unpinned...)
-	// Keep deterministic newest-first order.
-	sort.Slice(out, func(i, j int) bool {
-		if !out[i].UpdatedAt.Equal(out[j].UpdatedAt) {
-			return out[i].UpdatedAt.After(out[j].UpdatedAt)
-		}
-		if out[i].Title != out[j].Title {
-			return out[i].Title < out[j].Title
-		}
-		return out[i].ID < out[j].ID
-	})
-	return out
-}
-
-// packIndex writes the index compressed: paths and titles repeat, and the value has to stay under the hub's limit.
-func packIndex(idx PersistedIndex) ([]byte, error) {
-	var buf bytes.Buffer
-	w := gzip.NewWriter(&buf)
-	if err := json.NewEncoder(w).Encode(idx); err != nil {
-		return nil, err
-	}
-	if err := w.Close(); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
-}
-
-// unpackIndex reads an index, also one saved before it was compressed.
-func unpackIndex(raw []byte) (idx PersistedIndex, err error) {
-	var r io.Reader = bytes.NewReader(raw)
-	if bytes.HasPrefix(raw, []byte{0x1f, 0x8b}) {
-		if r, err = gzip.NewReader(r); err != nil {
-			return idx, err
-		}
-	}
-	err = json.NewDecoder(io.LimitReader(r, maxIndexJSONBytes)).Decode(&idx)
-	return idx, err
-}
-
-func marshalBoundedIndex(idx PersistedIndex, pinned map[string]bool, maxBytes int) ([]byte, []Artifact, error) {
-	if maxBytes <= 0 {
-		maxBytes = maxIndexStorageBytes
-	}
-	cur := idx
-	for {
-		raw, err := packIndex(cur)
-		if err != nil {
-			return nil, nil, err
-		}
-		if len(raw) <= maxBytes {
-			return raw, cur.Artifacts, nil
-		}
-		// Evict oldest unpinned item first.
-		dropIdx := -1
-		for i := len(cur.Artifacts) - 1; i >= 0; i-- {
-			if !pinned[cur.Artifacts[i].ID] {
-				dropIdx = i
-				break
-			}
-		}
-		if dropIdx < 0 {
-			// Every remaining entry is pinned; stop trimming unpinned and fail cleanly if still > 64 KiB.
-			return raw, cur.Artifacts, nil
-		}
-		cur.Artifacts = append(cur.Artifacts[:dropIdx], cur.Artifacts[dropIdx+1:]...)
-	}
-}
-
-func cloneIndex(idx PersistedIndex) PersistedIndex {
-	idx.Artifacts = slices.Clone(idx.Artifacts)
-	return idx
 }

@@ -9,19 +9,9 @@ import (
 // texts holds every user-facing string in en, zh-Hans, and ja.
 type texts struct {
 	title             string
-	allConversations  string
-	thisConversation  string
-	sessionFilter     string
 	searchPlaceholder string
 	refresh           string
 	back              string
-
-	tabAll   string
-	tabDoc   string
-	tabSheet string
-	tabImage string
-	tabWeb   string
-	tabOther string
 
 	kindPDF     string
 	kindDoc     string
@@ -37,20 +27,17 @@ type texts struct {
 	sectionEarlier string
 	sectionHidden  string
 
-	fromSource  string // %s -> task or agent title
 	updatedTag  string
 	missingTag  string
 	pinnedBadge string
 	onComputer  string // %s -> computer display name
 
-	actionPin         string
-	actionUnpin       string
-	actionCopyPath    string
-	actionOpenSession string
-	actionOpenTask    string
-	actionRemove      string
-	actionRemoveAsk   string
-	actionRestoreAll  string
+	actionPin        string
+	actionUnpin      string
+	actionCopyPath   string
+	actionRemove     string
+	actionRemoveAsk  string
+	actionRestoreAll string
 
 	toastPinned     string
 	toastUnpinned   string
@@ -61,24 +48,20 @@ type texts struct {
 	toastNotFound   string
 	toastSaveFailed string
 
-	emptyTitle        string
-	emptyDetail       string
-	emptyHereTitle    string
-	reading           string
-	notWhole          string
-	pictureGroup      string // %s -> source, %d -> count
-	pictureCount      string // %d -> count
-	emptyHereDetail   string
-	emptyFilterTitle  string
-	emptyFilterDetail string
-	errorTitle        string
-	errorDetail       string
+	emptyTitle         string
+	reading            string
+	emptyDetail        string
+	emptyNowhereTitle  string // no conversation beside the panel
+	emptyNowhereDetail string
+	emptyFilterTitle   string
+	emptyFilterDetail  string
+	errorTitle         string
+	errorDetail        string
+	closedTitle        string // the hub does not let the extension read the conversation
+	closedDetail       string
 
 	hiddenSummary     string // %d -> count
 	listCut           string // %d -> count
-	previewMetaTitle  string
-	previewSource     string
-	previewSelf       string
 	previewComputer   string
 	previewThisHost   string
 	previewLocation   string
@@ -101,19 +84,9 @@ type texts struct {
 
 var zhHansTexts = &texts{
 	title:             "产物",
-	allConversations:  "全部会话",
-	thisConversation:  "当前会话",
-	sessionFilter:     "会话",
-	searchPlaceholder: "搜索成品名称或来源",
+	searchPlaceholder: "搜索成品名称",
 	refresh:           "刷新",
 	back:              "返回列表",
-
-	tabAll:   "全部",
-	tabDoc:   "文档",
-	tabSheet: "表格",
-	tabImage: "图片",
-	tabWeb:   "网页",
-	tabOther: "其他",
 
 	kindPDF:     "PDF",
 	kindDoc:     "文档",
@@ -129,20 +102,17 @@ var zhHansTexts = &texts{
 	sectionEarlier: "更早",
 	sectionHidden:  "已移出列表",
 
-	fromSource:  "来自：%s",
 	updatedTag:  "已更新",
 	missingTag:  "原文件已移除",
 	pinnedBadge: "已置顶",
 	onComputer:  "位于 %s",
 
-	actionPin:         "置顶",
-	actionUnpin:       "取消置顶",
-	actionCopyPath:    "复制路径",
-	actionOpenSession: "打开原会话",
-	actionOpenTask:    "打开关联任务",
-	actionRemove:      "从列表移出",
-	actionRemoveAsk:   "仅从「产物」列表隐藏，不会删除原文件。",
-	actionRestoreAll:  "恢复全部",
+	actionPin:        "置顶",
+	actionUnpin:      "取消置顶",
+	actionCopyPath:   "复制路径",
+	actionRemove:     "从列表移出",
+	actionRemoveAsk:  "仅从「产物」列表隐藏，不会删除原文件。",
+	actionRestoreAll: "恢复全部",
 
 	toastPinned:     "已置顶",
 	toastUnpinned:   "已取消置顶",
@@ -153,24 +123,20 @@ var zhHansTexts = &texts{
 	toastNotFound:   "找不到这个成品",
 	toastSaveFailed: "未能保存，请稍后再试",
 
-	emptyTitle:        "还没有成品",
-	emptyDetail:       "对话或派出任务生成文档、表格、图片、报告等成品后，会自动出现在这里。",
-	emptyHereTitle:    "这个会话还没有成品",
-	reading:           "正在查找这里的成品…",
-	notWhole:          "更早的 Agent 还没有全部读完，这里可能有遗漏。",
-	pictureGroup:      "%s · %d 张图片",
-	pictureCount:      "%d 张",
-	emptyHereDetail:   "这个会话做出的文档、表格、图片等文件会出现在这里。要看别的会话，可以在上方切到「全部会话」。",
-	emptyFilterTitle:  "没有符合条件的成品",
-	emptyFilterDetail: "换个关键词或切换类型试试。",
-	errorTitle:        "暂时无法读取产物",
-	errorDetail:       "请确认扩展已获得只读权限，然后点刷新重试。",
+	emptyTitle:         "这个会话还没有成品",
+	reading:            "正在查找这里的成品…",
+	emptyDetail:        "这个会话做出的文档、表格、图片等文件会出现在这里。派给 Agent 做的，在那个 Agent 的会话里看。",
+	emptyNowhereTitle:  "先打开一个会话",
+	emptyNowhereDetail: "在会话旁打开「产物」，这里会列出那个会话做出的文件。",
+	emptyFilterTitle:   "没有符合条件的成品",
+	emptyFilterDetail:  "换个关键词试试。",
+	errorTitle:         "暂时无法读取产物",
+	errorDetail:        "请确认扩展已获得只读权限，然后点刷新重试。",
+	closedTitle:        "「产物」读不到这个会话",
+	closedDetail:       "Persona 没有把这个会话给扩展看，所以不知道它做过哪些文件。多半是会话涉及健康、财务等个人信息，可以在扩展设置里「产物」的「可读取的个人信息」中允许。",
 
 	hiddenSummary:     "已从列表移出 %d 项（原文件未受影响）",
-	listCut:           "这里显示最近 %d 个。更早的可以搜索，或按类型筛选。",
-	previewMetaTitle:  "文件信息",
-	previewSource:     "来源",
-	previewSelf:       "Persona 对话",
+	listCut:           "这里显示最近 %d 个。更早的可以搜索。",
 	previewComputer:   "所在电脑",
 	previewThisHost:   "当前电脑",
 	previewLocation:   "在原电脑上的位置",
@@ -195,19 +161,9 @@ var zhHansTexts = &texts{
 
 var enTexts = &texts{
 	title:             "Artifacts",
-	allConversations:  "All conversations",
-	thisConversation:  "This conversation",
-	sessionFilter:     "Conversation",
-	searchPlaceholder: "Search deliverables or source",
+	searchPlaceholder: "Search by name",
 	refresh:           "Refresh",
 	back:              "Back to list",
-
-	tabAll:   "All",
-	tabDoc:   "Docs",
-	tabSheet: "Tables",
-	tabImage: "Images",
-	tabWeb:   "Web",
-	tabOther: "Other",
 
 	kindPDF:     "PDF",
 	kindDoc:     "Document",
@@ -223,20 +179,17 @@ var enTexts = &texts{
 	sectionEarlier: "Earlier",
 	sectionHidden:  "Removed from list",
 
-	fromSource:  "From: %s",
 	updatedTag:  "Updated",
 	missingTag:  "File removed",
 	pinnedBadge: "Pinned",
 	onComputer:  "On %s",
 
-	actionPin:         "Pin",
-	actionUnpin:       "Unpin",
-	actionCopyPath:    "Copy path",
-	actionOpenSession: "Open source session",
-	actionOpenTask:    "Open linked task",
-	actionRemove:      "Remove from list",
-	actionRemoveAsk:   "Hide from the Artifacts list only. The original file will not be deleted.",
-	actionRestoreAll:  "Restore all",
+	actionPin:        "Pin",
+	actionUnpin:      "Unpin",
+	actionCopyPath:   "Copy path",
+	actionRemove:     "Remove from list",
+	actionRemoveAsk:  "Hide from the Artifacts list only. The original file will not be deleted.",
+	actionRestoreAll: "Restore all",
 
 	toastPinned:     "Pinned",
 	toastUnpinned:   "Unpinned",
@@ -247,24 +200,20 @@ var enTexts = &texts{
 	toastNotFound:   "Artifact not found",
 	toastSaveFailed: "Could not save changes",
 
-	emptyTitle:        "No artifacts yet",
-	emptyDetail:       "Documents, spreadsheets, images, and reports created in your conversations or tasks will show up here.",
-	emptyHereTitle:    "Nothing made here yet",
-	reading:           "Looking for files…",
-	notWhole:          "Older Agents have not all been read yet, so some files may be missing here.",
-	pictureGroup:      "%s · %d images",
-	pictureCount:      "%d images",
-	emptyHereDetail:   "Documents, spreadsheets, images and other files made in this conversation show up here. To see other conversations, choose All conversations above.",
-	emptyFilterTitle:  "No matching artifacts",
-	emptyFilterDetail: "Try a different keyword or category.",
-	errorTitle:        "Could not load artifacts",
-	errorDetail:       "Check that the extension has read-only permissions, then tap Refresh.",
+	emptyTitle:         "Nothing made here yet",
+	reading:            "Looking for files…",
+	emptyDetail:        "Documents, spreadsheets, images and other files made in this conversation show up here. What an Agent made is in that Agent's session.",
+	emptyNowhereTitle:  "Open a conversation first",
+	emptyNowhereDetail: "Artifacts lists the files made in the conversation it is opened beside.",
+	emptyFilterTitle:   "No matching artifacts",
+	emptyFilterDetail:  "Try a different keyword.",
+	errorTitle:         "Could not load artifacts",
+	errorDetail:        "Check that the extension has read-only permissions, then tap Refresh.",
+	closedTitle:        "Artifacts cannot read this conversation",
+	closedDetail:       "Persona does not show this conversation to extensions, so what was made here is unknown. Usually it has personal information such as health or finance. You can allow it in the settings of the Artifacts extension, under Personal information it may read.",
 
 	hiddenSummary:     "%d items removed from list (original files untouched)",
-	listCut:           "Showing the latest %d. Search or filter by type to find older ones.",
-	previewMetaTitle:  "File details",
-	previewSource:     "Source",
-	previewSelf:       "Persona conversation",
+	listCut:           "Showing the latest %d. Search to find older ones.",
 	previewComputer:   "Computer",
 	previewThisHost:   "This computer",
 	previewLocation:   "Location on original computer",
@@ -289,19 +238,9 @@ var enTexts = &texts{
 
 var jaTexts = &texts{
 	title:             "成果物",
-	allConversations:  "すべての会話",
-	thisConversation:  "この会話",
-	sessionFilter:     "会話",
-	searchPlaceholder: "成果物の名前や作成元を検索",
+	searchPlaceholder: "成果物の名前を検索",
 	refresh:           "更新",
 	back:              "一覧に戻る",
-
-	tabAll:   "すべて",
-	tabDoc:   "文書",
-	tabSheet: "表",
-	tabImage: "画像",
-	tabWeb:   "Web",
-	tabOther: "その他",
 
 	kindPDF:     "PDF",
 	kindDoc:     "ドキュメント",
@@ -317,20 +256,17 @@ var jaTexts = &texts{
 	sectionEarlier: "それ以前",
 	sectionHidden:  "一覧から非表示",
 
-	fromSource:  "作成元：%s",
 	updatedTag:  "更新済み",
 	missingTag:  "元ファイルなし",
 	pinnedBadge: "ピン留め",
 	onComputer:  "%s に保存",
 
-	actionPin:         "ピン留め",
-	actionUnpin:       "ピン留めを外す",
-	actionCopyPath:    "パスをコピー",
-	actionOpenSession: "元の会話を開く",
-	actionOpenTask:    "関連タスクを開く",
-	actionRemove:      "一覧から外す",
-	actionRemoveAsk:   "成果物一覧から非表示にします。元のファイルは削除されません。",
-	actionRestoreAll:  "すべて元に戻す",
+	actionPin:        "ピン留め",
+	actionUnpin:      "ピン留めを外す",
+	actionCopyPath:   "パスをコピー",
+	actionRemove:     "一覧から外す",
+	actionRemoveAsk:  "成果物一覧から非表示にします。元のファイルは削除されません。",
+	actionRestoreAll: "すべて元に戻す",
 
 	toastPinned:     "ピン留めしました",
 	toastUnpinned:   "ピン留めを外しました",
@@ -341,24 +277,20 @@ var jaTexts = &texts{
 	toastNotFound:   "成果物が見つかりません",
 	toastSaveFailed: "保存できませんでした",
 
-	emptyTitle:        "成果物はまだありません",
-	emptyDetail:       "会話やタスクで作成したドキュメント、表、画像、レポートなどがここに集まります。",
-	emptyHereTitle:    "この会話の成果物はまだありません",
-	reading:           "成果物を探しています…",
-	notWhole:          "以前の Agent をまだすべて読み込めていないため、一部が表示されていない場合があります。",
-	pictureGroup:      "%s · 画像 %d 件",
-	pictureCount:      "%d 件",
-	emptyHereDetail:   "この会話で作られたドキュメントや表、画像などがここに表示されます。ほかの会話は上の「すべての会話」から選べます。",
-	emptyFilterTitle:  "一致する成果物がありません",
-	emptyFilterDetail: "別のキーワードや種類を試してください。",
-	errorTitle:        "成果物を読み込めませんでした",
-	errorDetail:       "拡張機能に読み取り権限があるか確認して、更新を押してください。",
+	emptyTitle:         "この会話の成果物はまだありません",
+	reading:            "成果物を探しています…",
+	emptyDetail:        "この会話で作られたドキュメントや表、画像などがここに表示されます。Agent が作ったものは、その Agent の会話にあります。",
+	emptyNowhereTitle:  "先に会話を開いてください",
+	emptyNowhereDetail: "会話の横で「成果物」を開くと、その会話で作られたファイルが表示されます。",
+	emptyFilterTitle:   "一致する成果物がありません",
+	emptyFilterDetail:  "別のキーワードを試してください。",
+	errorTitle:         "成果物を読み込めませんでした",
+	errorDetail:        "拡張機能に読み取り権限があるか確認して、更新を押してください。",
+	closedTitle:        "「成果物」はこの会話を読めません",
+	closedDetail:       "Persona がこの会話を拡張機能に見せていないため、ここで何が作られたかは分かりません。多くは健康や財務などの個人情報を含む会話です。拡張機能「成果物」の設定の「読み取れる個人情報」で許可できます。",
 
 	hiddenSummary:     "%d 件を一覧から非表示中（元のファイルはそのまま）",
-	listCut:           "最新の %d 件を表示しています。古いものは検索か種類で絞り込めます。",
-	previewMetaTitle:  "ファイル情報",
-	previewSource:     "作成元",
-	previewSelf:       "Persona の会話",
+	listCut:           "最新の %d 件を表示しています。古いものは検索できます。",
 	previewComputer:   "保存先のパソコン",
 	previewThisHost:   "このパソコン",
 	previewLocation:   "元のパソコン上の場所",

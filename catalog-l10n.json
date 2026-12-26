@@ -348,7 +348,7 @@
   "artifacts": {
     "en": {
       "name": "Artifacts",
-      "description": "Collect deliverables produced across Persona conversations and dispatched Agents (documents, spreadsheets, images, PDFs, web pages, archives) while filtering out source edits and build logs. Includes a cross-session Artifacts page for desktop and mobile plus a web side panel with pinning, time-based folding, search and type filters, and safe inline preview for local Markdown, text, tables, and images. Original files are never modified or deleted.",
+      "description": "A panel beside a conversation with the files that conversation made (documents, spreadsheets, images, PDFs, web pages, archives), without source edits and build logs. Each conversation lists only its own: what a dispatched Agent made is in that Agent's session. Search, pinning, time-based folding, and safe inline preview for local Markdown, text, tables, and images. Original files are never modified or deleted.",
       "tags": [
         "Artifacts",
         "Files",
@@ -358,7 +358,7 @@
     },
     "ja": {
       "name": "成果物",
-      "description": "Persona の会話や委任した Agent が作成した成果物（ドキュメント、表計算、画像、PDF、Web ページ、アーカイブなど）をまとめて一覧表示し、ソースコードの変更や作業ログを除外します。スマホ・PC 共通の「成果物」ページと Web サイドパネルに対応し、ピン留め、時期ごとの折りたたみ、検索・種類フィルター、hub ローカルの Markdown・テキスト・表・画像の安全なプレビューを備えます。元のファイルは一切変更・削除しません。",
+      "description": "会話の横に、その会話で作られた成果物（ドキュメント、表計算、画像、PDF、Web ページ、アーカイブなど）を一覧表示し、ソースコードの変更や作業ログを除外します。各会話には自分の成果物だけが並び、委任した Agent が作ったものはその Agent の会話にあります。検索、ピン留め、時期ごとの折りたたみ、hub ローカルの Markdown・テキスト・表・画像の安全なプレビューに対応します。元のファイルは一切変更・削除しません。",
       "tags": [
         "成果物",
         "ファイル",

@@ -133,12 +133,12 @@ func TestHomeAliasDeduplication(t *testing.T) {
 
 	t1 := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
 	t2 := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
-	merged := MergeArtifacts([]Artifact{
+	list := merged([]Artifact{
 		{CanonicalPath: c1, Path: c1, Kind: KindDoc, Extension: ".md", IsLocal: true, UpdatedAt: t1},
 		{CanonicalPath: c2, Path: c2, Kind: KindDoc, Extension: ".md", IsLocal: true, UpdatedAt: t2},
 	})
-	if len(merged) != 1 || merged[0].UpdateCount != 2 || !merged[0].UpdatedAt.Equal(t2) {
-		t.Fatalf("home alias paths failed to deduplicate into 1 updated artifact: %+v", merged)
+	if len(list) != 1 || list[0].UpdateCount != 2 || !list[0].UpdatedAt.Equal(t2) {
+		t.Fatalf("home alias paths failed to deduplicate into 1 updated artifact: %+v", list)
 	}
 }
 
@@ -171,14 +171,13 @@ Reference link: https://example.com/kyoto-pass
 	t2 := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 	t3 := time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC)
 
-	merged := MergeArtifacts([]Artifact{
+	list := merged([]Artifact{
 		{
 			Title:         "kyoto-plan.pdf",
 			Path:          "/home/alex/Documents/kyoto-plan.pdf",
 			CanonicalPath: "/home/alex/Documents/kyoto-plan.pdf",
 			Kind:          KindPDF,
 			Extension:     ".pdf",
-			SourceTitle:   "Plan Kyoto trip",
 			UpdatedAt:     t1,
 		},
 		{
@@ -198,13 +197,22 @@ Reference link: https://example.com/kyoto-pass
 			UpdatedAt:     t3,
 		},
 	})
-	if len(merged) != 2 {
-		t.Fatalf("len(merged) = %d, want 2", len(merged))
+	if len(list) != 2 {
+		t.Fatalf("len(list) = %d, want 2", len(list))
 	}
-	if merged[0].Title != "packing-list.md" || merged[1].Title != "kyoto-plan.pdf" {
-		t.Fatalf("unexpected newest-first order: %+v", merged)
+	if list[0].Title != "packing-list.md" || list[1].Title != "kyoto-plan.pdf" {
+		t.Fatalf("unexpected newest-first order: %+v", list)
 	}
-	if merged[1].UpdateCount != 2 || !merged[1].UpdatedAt.Equal(t2) || merged[1].SourceTitle != "Plan Kyoto trip" {
-		t.Fatalf("deduplicated item lost update count or metadata: %+v", merged[1])
+	if list[1].UpdateCount != 2 || !list[1].UpdatedAt.Equal(t2) {
+		t.Fatalf("deduplicated item lost update count or metadata: %+v", list[1])
 	}
+}
+
+func merged(all []Artifact) []Artifact {
+	files := map[string]Artifact{}
+	for _, art := range all {
+		art.ID, art.UpdateCount = MakeArtifactID(art.MachineID, art.CanonicalPath), 1
+		addArtifact(files, art)
+	}
+	return sortedArtifacts(files)
 }
