@@ -175,7 +175,7 @@ type Focus struct {
 type conversation struct {
 	files map[string]Artifact
 	// cited are files a reply named by path; written are files a tool wrote, by the whole path (wrote, created with it)
-	// or by the name in a command (names). said are the file names in replies.
+	// or as a command spelled it (names). said are the file names in replies.
 	cited   []Artifact
 	wrote   map[string]Artifact
 	created map[string]bool
@@ -218,7 +218,7 @@ func emptyConversation() *conversation {
 func (cv *conversation) artifacts() []Artifact {
 	files := maps.Clone(cv.files)
 	for _, art := range cv.cited {
-		if _, wrote := cv.wrote[art.ID]; wrote || cv.names[path.Base(art.CanonicalPath)] {
+		if _, wrote := cv.wrote[art.ID]; wrote || cv.commanded(art.CanonicalPath) {
 			addArtifact(files, art)
 		}
 	}
@@ -228,6 +228,20 @@ func (cv *conversation) artifacts() []Artifact {
 		}
 	}
 	return sortedArtifacts(files)
+}
+
+// commanded reports whether a command wrote the file at p: by its whole path, or by as much of its end as the command said.
+func (cv *conversation) commanded(p string) bool {
+	for end := p; ; {
+		if cv.names[end] {
+			return true
+		}
+		i := strings.Index(end, "/")
+		if i < 0 {
+			return false
+		}
+		end = end[i+1:]
+	}
 }
 
 // speaksOf reports whether a reply has the file name, also right after a word of a language without spaces.
@@ -262,8 +276,13 @@ func (cv *conversation) add(it hubSessionItem, artifact func(raw string, explici
 			}
 		}
 	default:
-		for _, name := range writtenNames(it.ToolName, it.ToolInput) {
-			cv.names[name] = true
+		for _, name := range writtenPaths(it.ToolName, it.ToolInput) {
+			if strings.HasPrefix(name, "/") || strings.HasPrefix(name, "~/") {
+				if art, ok := artifact(name, true); ok {
+					name = art.CanonicalPath
+				}
+			}
+			cv.names[strings.TrimPrefix(name, "*/")] = true
 		}
 	}
 }

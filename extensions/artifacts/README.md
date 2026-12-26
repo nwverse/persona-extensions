@@ -81,6 +81,6 @@ Both artifact discovery and local file preview share the exact same hidden-direc
 
 - **No cross-computer file preview or native file download**: Extension Hub scopes do not expose remote file downloads (`GET /api/v1/machines/{mid}/file`) or `persona://file/...` actions yet. Remote files and unsupported formats (PDF, HTML, Office documents) display their location on the original computer with a **Copy path** action.
 - **Files nobody hands over**: a file a command wrote is not listed when no reply names it. One that is named, but was neither written with a file tool nor named in a command, needs a `file:` line.
-- **Files told from commands**: which files a command wrote is worked out from its text. A script that writes a file under a name it does not show in the command is missed; such a file needs a `file:` line. Rarely, a file that a script only read is taken for one it wrote.
+- **Files told from commands**: which files a command wrote is worked out from its text. A script that writes a file under a name it does not show in the command is missed; such a file needs a `file:` line. Rarely, a file that a script only read is taken for one it wrote, or one with the same name in a folder the command does not say.
 - **Persona conversations no longer in the hub's list**: their tool calls cannot be read, so only files handed over are listed, and the panel says so.
 - **Very long replies**: the hub shortens them for extensions, and a `file:` line past the cut is not seen.

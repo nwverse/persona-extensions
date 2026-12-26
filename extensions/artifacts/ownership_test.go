@@ -27,7 +27,7 @@ func TestEachConversationListsOnlyItsOwnFiles(t *testing.T) {
 			{Seq: 2, Role: "assistant", Text: "file: /work/trip/by-persona.md"},
 			{Seq: 3, Role: "assistant", Text: "The Agent wrote `/work/trip/by-worker.md` and /work/trip/draft.md."},
 			{Seq: 4, Role: "assistant", Text: "Here is the plan:\nfile: /work/trip/handed-on.md"},
-			{Seq: 6, Role: "assistant", Text: "行程写到了方案.md，图在 `/work/trip/route.png`。The Agent's /work/trip/agent.md and /work/trip/seen.png look right, and I sent /work/trip/asked.md back."},
+			{Seq: 6, Role: "assistant", Text: "行程写到了方案.md，图在 `/work/trip/route.png`。The Agent's /work/trip/agent.md and /work/trip/seen.png look right, and I sent /work/trip/asked.md back with /work/trip/REPORT.md."},
 			{Seq: 7, Role: "assistant", Text: "See [the table](/work/trip/linked.csv) and ![map](/work/trip/map%20v2.png)"},
 		},
 		"empty": {{Seq: 1, Role: "assistant", Text: "Hello"}},
@@ -36,6 +36,7 @@ func TestEachConversationListsOnlyItsOwnFiles(t *testing.T) {
 			use("Write", map[string]any{"file_path": "/work/trip/方案.md", "content": "see agent.md"}),
 			use("Write", map[string]any{"file_path": "/work/trip/scratch.md"}), // never spoken of
 			use("Bash", map[string]any{"command": "cd /work/trip && python3 draw.py --out route.png"}),
+			use("Bash", map[string]any{"command": "echo draft > /work/other/REPORT.md"}), // the Agent has one of the same name
 			use("Read", map[string]any{"file_path": "/work/trip/agent.md"}),
 			use("Bash", map[string]any{"command": "ls -la /work/trip/seen.png; head -5 /work/trip/agent.md | grep -c plan"}),
 			use("mcp__persona__a2a_send", map[string]any{"text": "please fix /work/trip/asked.md"}),
@@ -58,7 +59,7 @@ func TestEachConversationListsOnlyItsOwnFiles(t *testing.T) {
 	agent := func(id string) *wire.UIConversation {
 		return &wire.UIConversation{Kind: wire.UIConversationKindAgent, ID: wire.UIConversationID(id), MachineID: "m1"}
 	}
-	all := []string{"uploaded.md", "by-persona.md", "by-worker.md", "draft.md", "handed-on.md", "linked.csv", "map v2.png", "brief.md", "chart.png", "sent.xlsx", "by-alone.md", "方案.md", "scratch.md", "route.png", "agent.md", "seen.png", "asked.md", "said-in-items-only.md", "secret.md"}
+	all := []string{"uploaded.md", "by-persona.md", "by-worker.md", "draft.md", "handed-on.md", "linked.csv", "map v2.png", "brief.md", "chart.png", "sent.xlsx", "by-alone.md", "方案.md", "scratch.md", "route.png", "agent.md", "seen.png", "asked.md", "REPORT.md", "said-in-items-only.md", "secret.md"}
 	for _, step := range []struct {
 		name string
 		at   *wire.UIConversation
