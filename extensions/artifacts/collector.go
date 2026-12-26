@@ -33,6 +33,7 @@ const (
 	firstWaitMost      = 3 * time.Second
 	conversationsMost  = 64 // kept in memory
 	defaultCacheTTL    = 45 * time.Second
+	closedTTL          = 10 * time.Second // the hub also keeps a conversation back while it looks through its latest turn
 	maxHTTPResponseMiB = 32
 )
 
@@ -366,7 +367,7 @@ func (c *Collector) Show(ctx context.Context, focus Focus, force bool) (files []
 		c.dropOldest(focus)
 	}
 	cv.usedAt = c.now()
-	if cv.busy == nil && (force || cv.readAt.IsZero() || c.now().Sub(cv.readAt) >= c.cacheTTL) {
+	if cv.busy == nil && (force || cv.readAt.IsZero() || c.now().Sub(cv.readAt) >= c.cacheTTL || errors.Is(cv.err, errGone) && c.now().Sub(cv.readAt) >= closedTTL) {
 		cv.busy = make(chan struct{})
 		go c.read(focus, cv, force)
 	}
@@ -385,6 +386,9 @@ func (c *Collector) Show(ctx context.Context, focus Focus, force bool) (files []
 	for i := range files {
 		if files[i].IsLocal {
 			files[i].Missing, files[i].Unreadable = LocalFileState(files[i], c.home.Home)
+			if info, err := os.Stat(files[i].Path); err == nil {
+				files[i].Heavy = info.Size() > maxImageFileBytes
+			}
 		}
 	}
 	return files, done, err

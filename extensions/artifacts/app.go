@@ -183,7 +183,9 @@ func (a *App) renderView(ctx context.Context, r *ext.UIRequest, st pageState, fo
 	}
 	files, done, err := a.Collector.Show(ctx, focus, forceRefresh)
 	if errors.Is(err, errGone) && focus.MachineID == "" {
-		return noticeView(t, st, "lock", t.closedTitle, t.closedDetail)
+		v := noticeView(t, st, "lock", t.closedTitle, t.closedDetail)
+		v.RefreshAfter = 15
+		return v
 	}
 	if err != nil && len(files) == 0 {
 		return a.emptyErrorView(t, st)
@@ -482,7 +484,7 @@ func (a *App) artifactRow(t *texts, now time.Time, art Artifact, pinned bool) wi
 		Actions:  actions,
 	}
 
-	if art.IsLocal && !art.Missing && !art.Unreadable && isPreviewableRasterExt(art.Extension) {
+	if art.IsLocal && !art.Missing && !art.Unreadable && !art.Heavy && isPreviewableRasterExt(art.Extension) {
 		row.Thumbnail = &wire.Thumbnail{
 			Ref:    "artifact:" + art.ID,
 			Aspect: wire.ThumbnailAspectSquare,

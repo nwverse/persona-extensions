@@ -68,3 +68,22 @@ func TestVeryLongListStaysWithinHubLimit(t *testing.T) {
 	view := (&App{}).renderListView(enTexts, now, files, Prefs{Hidden: map[string]time.Time{files[0].ID: now}}, pageState{})
 	assertValidExtensionView(t, view)
 }
+
+// A picture past what the hub takes has its icon in the list, not a thumbnail that cannot load.
+func TestHeavyPictureHasNoThumbnail(t *testing.T) {
+	now := time.Date(2026, 12, 25, 14, 0, 0, 0, time.UTC)
+	dir := t.TempDir()
+	small, heavy := filepath.Join(dir, "small.png"), filepath.Join(dir, "heavy.png")
+	for p, size := range map[string]int{small: 0, heavy: maxImageFileBytes} {
+		if err := os.WriteFile(p, append(makeSamplePNG(t), make([]byte, size)...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clock := func() time.Time { return now }
+	app := &App{Collector: NewCollector(messagesNaming(now, small, heavy), dir, clock), HomeDir: dir, Now: clock}
+	for _, row := range panel(t, app, tripChat, pageState{}, "", nil).Sections[0].Items {
+		if (row.Thumbnail != nil) != (row.Title == "small.png") {
+			t.Errorf("%s: thumbnail=%v", row.Title, row.Thumbnail != nil)
+		}
+	}
+}

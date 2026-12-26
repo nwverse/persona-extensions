@@ -112,6 +112,7 @@ type Artifact struct {
 	UpdatedAt     time.Time
 	UpdateCount   int
 	Missing       bool // Computed dynamically on local disk check.
+	Heavy         bool // Too big for a picture preview.
 	Unreadable    bool // The sandbox hides the file; nothing is known about it.
 }
 

@@ -123,3 +123,28 @@ func TestAgentSessionErrorsEventsAndNewHistory(t *testing.T) {
 	}
 	t.Errorf("another history: %s", show())
 }
+
+// The hub keeps a conversation back for a moment after a turn, until it knows what the turn was about: the panel hides
+// what it had, and shows it again by itself.
+func TestConversationKeptBackForAMoment(t *testing.T) {
+	now := time.Date(2026, 12, 25, 14, 0, 0, 0, time.UTC)
+	src := messagesNaming(now, "/work/trip/plan.md")
+	clock := func() time.Time { return now }
+	app := &App{Collector: NewCollector(src, "/home/alex-example", clock), Now: clock}
+	show := func(action string) *wire.View { return panel(t, app, tripChat, pageState{}, action, nil) }
+	if got := rowTitles(show("")); got != "plan.md" {
+		t.Fatalf("lists %q", got)
+	}
+	src.failure = errGone
+	if v := show("refresh"); rowTitles(v) != "" || v.RefreshAfter == 0 || v.RefreshAfter > 60 {
+		t.Errorf("kept back: lists %q, looks again after %d s", rowTitles(v), v.RefreshAfter)
+	}
+	src.failure = nil
+	now = now.Add(15 * time.Second)
+	show("")
+	for until := time.Now().Add(5 * time.Second); time.Now().Before(until) && rowTitles(show("")) != "plan.md"; time.Sleep(5 * time.Millisecond) {
+	}
+	if got := rowTitles(show("")); got != "plan.md" {
+		t.Errorf("given again: lists %q", got)
+	}
+}
