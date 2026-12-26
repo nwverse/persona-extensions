@@ -1,0 +1,7 @@
+{
+  "name": "Artifacts",
+  "description": "A panel beside a conversation with the files that conversation made (documents, spreadsheets, images, PDFs, web pages, archives), without source edits and build logs. Each conversation lists only its own: what a dispatched Agent made is in that Agent's session. Search, pinning, time-based folding, and safe inline preview for local Markdown, text, tables, and images. Original files are never modified or deleted.",
+  "ui": {
+    "panel": "Artifacts"
+  }
+}

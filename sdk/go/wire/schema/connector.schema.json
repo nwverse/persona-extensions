@@ -527,6 +527,12 @@
       },
       "required": ["stage", "state"]
     },
+    "ConnectorToolAccess": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["read", "write"],
+      "description": "Domain-neutral read/write classification projected by Persona's manager on the tool list from extmgr.ToolAccess plus the built-in read-only table (empty/omitted means unknown, treated fail-closed as write)."
+    },
     "ConnectorTool": {
       "description": "A read tool (tools.list) or a write (actions.list): its name starts with <connector id>_.",
       "type": "object",
@@ -546,6 +552,10 @@
         "work_guide_tool": {
           "type": "boolean",
           "description": "Set by Persona itself on the tool list of an assistant conversation with the work guide on: the tool is found on demand through the guide (#11078). A connector does not need to send it; the manager sets it on every list whatever a connector sent."
+        },
+        "access": {
+          "$ref": "#/$defs/ConnectorToolAccess",
+          "description": "A connector does not need to send it; the manager sets it on every list."
         }
       },
       "required": ["name", "description", "input_schema"]
@@ -1543,6 +1553,7 @@
         "title": {"type": "string"},
         "url": {"type": "string"},
         "at": {"type": "string", "format": "date-time"},
+        "end_at": {"type": "string", "format": "date-time", "description": "When an event or meeting ended, when known."},
         "where": {"type": "string", "description": "Where it came from (a chat id, calendar…)."},
         "projects": {"type": "array", "items": {"type": "string"}},
         "note": {"type": "string"},

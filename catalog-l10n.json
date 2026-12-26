@@ -345,6 +345,28 @@
       ]
     }
   },
+  "artifacts": {
+    "en": {
+      "name": "Artifacts",
+      "description": "A panel beside a conversation with the files that conversation made (documents, spreadsheets, images, PDFs, web pages, archives), without source edits and build logs. Each conversation lists only its own: what a dispatched Agent made is in that Agent's session. Search, pinning, time-based folding, and safe inline preview for local Markdown, text, tables, and images. Original files are never modified or deleted.",
+      "tags": [
+        "Artifacts",
+        "Files",
+        "Preview",
+        "Sessions"
+      ]
+    },
+    "ja": {
+      "name": "成果物",
+      "description": "会話の横に、その会話で作られた成果物（ドキュメント、表計算、画像、PDF、Web ページ、アーカイブなど）を一覧表示し、ソースコードの変更や作業ログを除外します。各会話には自分の成果物だけが並び、委任した Agent が作ったものはその Agent の会話にあります。検索、ピン留め、時期ごとの折りたたみ、hub ローカルの Markdown・テキスト・表・画像の安全なプレビューに対応します。元のファイルは一切変更・削除しません。",
+      "tags": [
+        "成果物",
+        "ファイル",
+        "プレビュー",
+        "会話"
+      ]
+    }
+  },
   "arxiv": {
     "en": {
       "name": "arXiv Research",

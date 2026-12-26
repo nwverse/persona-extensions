@@ -184,7 +184,8 @@
       "properties": {
         "backup": {"type": "string", "enum": ["auto", "required"], "description": "auto (the default): the upgrade goes ahead when the snapshot fails; required: no snapshot, no upgrade."},
         "prepare": {"type": "boolean", "description": "Before the snapshot the hub calls upgrade.prepare on the installed version's program; an error stops the upgrade."},
-        "health_check": {"type": "boolean", "description": "Once the new version is up the hub calls its upgrade.health; an error rolls the upgrade back and restores the snapshot."}
+        "health_check": {"type": "boolean", "description": "Once the new version is up the hub calls its upgrade.health; an error rolls the upgrade back and restores the snapshot."},
+        "writer_drain": {"type": "boolean", "description": "Declares a persistent writer whose package replacement needs a fresh drain receipt bound to the running instance and manifest revision. Storage, connector, channel and node declarations imply the same requirement."}
       }
     },
     "Dependency": {
@@ -377,7 +378,7 @@
         "network": {"type": "array", "items": {"$ref": "#/$defs/NetworkEntry"}},
         "hub_api": {"type": "boolean", "description": "The old way: the hub's full token. With hub scopes, the scopes win."},
         "hub": {"type": "array", "description": "The scopes of the hub's API it calls: its token opens their routes only.",
-          "items": {"type": "string", "pattern": "^(kb\\.read|kb\\.write|kb\\.put_speaker_turns|kb\\.read_recording_audio|kb\\.ack_recording_audio|kb\\.regenerate_recap|kb\\.import_status|sent\\.read|inbox\\.read|inbox\\.write|agents\\.read|agents\\.attention|agents\\.control|agents\\.archive_idle|agents\\.permission_mode|machines\\.read|machines\\.pair|machines\\.exec|machines\\.usage\\.read|review\\.run|speech\\.provide|launchers\\.read|browser\\.run|activity\\.read:(owner_activity|owner_words|agent_conclusions|owner_agent_words|chat_days|project_activity|meeting_minutes)|notify|push\\.grading|assistant\\.ask|spaces|assistant\\.read|assistant\\.memory\\.read|assistant\\.entries\\.read|assistant\\.entries\\.write|style\\.read|style\\.write|appointments\\.read|appointments\\.manage|appointments\\.call|todos\\.read|todos\\.write|tasks\\.schedule|tasks\\.plan|decisions\\.raise|bots\\.feishu\\.identity|bots\\.feishu\\.handoff|leaders\\.read|leaders\\.write|assistant\\.dispatch_policy|assistant\\.start_defaults|dispatch.guard|models|transcription|market\\.refresh_own|assistant\\.events|conversations\\.quiet_write|lark\\.messages\\.read|health\\.archive\\.read|extensions\\.call:[a-z0-9][a-z0-9_-]{0,31}|device\\.relay:[a-z0-9][a-z0-9_-]{0,31})$"}},
+          "items": {"type": "string", "pattern": "^(kb\\.read|kb\\.write|kb\\.put_speaker_turns|kb\\.read_recording_audio|kb\\.ack_recording_audio|kb\\.regenerate_recap|kb\\.import_status|sent\\.read|inbox\\.read|inbox\\.write|agents\\.read|agents\\.attention|agents\\.control|agents\\.archive_idle|agents\\.permission_mode|machines\\.read|machines\\.pair|machines\\.exec|machines\\.usage\\.read|review\\.run|speech\\.provide|launchers\\.read|models\\.catalog\\.read|browser\\.run|activity\\.read:(owner_activity|owner_words|agent_conclusions|owner_agent_words|chat_days|project_activity|meeting_minutes)|notify|push\\.grading|assistant\\.ask|spaces|assistant\\.read|assistant\\.memory\\.read|assistant\\.entries\\.read|assistant\\.entries\\.write|style\\.read|style\\.write|appointments\\.read|appointments\\.manage|appointments\\.call|todos\\.read|todos\\.write|tasks\\.schedule|tasks\\.plan|decisions\\.raise|bots\\.feishu\\.identity|bots\\.feishu\\.handoff|leaders\\.read|leaders\\.write|assistant\\.dispatch_policy|assistant\\.start_defaults|dispatch.guard|models|transcription|market\\.refresh_own|assistant\\.events|conversations\\.quiet_write|lark\\.messages\\.read|health\\.archive\\.read|extensions\\.call:[a-z0-9][a-z0-9_-]{0,31}|device\\.relay:[a-z0-9][a-z0-9_-]{0,31})$"}},
         "launcher_keys": {"type": "boolean"},
         "gh_login": {"type": "boolean", "description": "It asks the hub for the GitHub token of a computer's gh login (the one the user picks for the GitHub connector), held in its memory only."},
         "usage_gateways": {"type": "boolean", "description": "It reads the account list of the account-pool gateways in the hub's usage sources (usage.gateway_accounts): accounts, status and quota windows, never a key."},
@@ -418,12 +419,13 @@
       "required": ["keys"]
     },
     "StoragePermission": {
-      "description": "Default-deny installation-scoped business data, separate from credentials. Only declared logical keys or literal prefixes ending in *; no filesystem, SQL, hub or network access. CAS and transactions use existing RPC limits and host quotas. Queue and blob methods additionally require their flags.",
+      "description": "Default-deny installation-scoped business data, separate from credentials. Declare exact structured record collections and, separately, logical KV keys or literal prefixes ending in *. No filesystem, SQL, hub or network access. CAS and transactions use existing RPC limits and host quotas. Queue and blob methods additionally require their flags; records never imply KV access.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "keys": {"type": "array", "maxItems": 128, "items": {"type": "string", "minLength": 1, "maxLength": 128}},
         "patterns": {"type": "array", "maxItems": 32, "items": {"type": "string", "minLength": 2, "maxLength": 128}},
+        "records": {"type": "array", "maxItems": 32, "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-z][a-z0-9._-]*$"}},
         "queues": {"type": "boolean"},
         "blobs": {"type": "boolean"}
       }
@@ -473,6 +475,7 @@
         "secret_providers": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/SecretProviderItem"}},
         "lark_token_providers": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/LarkTokenProviderItem"}},
         "repository_providers": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/RepositoryProviderItem"}},
+        "deployment_verifiers": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/DeploymentVerifierItem"}},
         "text_lookup": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/TextLookupItem"}},
         "memory_sources": {"type": "array", "minItems": 1, "maxItems": 1, "items": {"$ref": "#/$defs/MemorySourceItem"}},
         "disk_offload": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/DiskOffloadItem"}},
@@ -852,6 +855,40 @@
           "items": {"$ref": "#/$defs/RepositoryCapability"}}
       },
       "required": ["id", "name", "hosts"]
+    },
+    "DeploymentVerifierContributionID": {
+      "type": "string",
+      "x-id": "DeploymentVerifierContributionID",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
+      "description": "Identifies one deployment_verifiers contribution within its extension."
+    },
+    "DeployEnvironment": {
+      "description": "A deployment environment identifier (lowercase letters, digits, _ and -, starting with a letter, at most 64 characters). Reserved built-in environment local_hub cannot be claimed by any extension.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+      "not": {"const": "local_hub"}
+    },
+    "DeploymentVerifierItem": {
+      "description": "A read-only external deployment verifier for the declared environments and hosts or repositories: the manager asks the program (deploy.check; deployment.schema.json) and re-checks every answer. Needs the program to speak the protocol. Reserved environment local_hub is refused, and any (environment, repository) or (environment, host) pair already claimed by another installed extension or item fails validation.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/DeploymentVerifierContributionID"},
+        "name": {"type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f]*[^\\x00-\\x20\\x7f-\\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000][^\\x00-\\x1f\\x7f-\\x9f]*$",
+          "description": "Display name for this deployment verifier (1 to 80 characters, not only spaces, no control characters)."},
+        "environments": {"type": "array", "description": "The deployment environments this verifier checks (1 to 16 distinct identifiers; local_hub is reserved).", "minItems": 1, "maxItems": 16, "uniqueItems": true,
+          "items": {"$ref": "#/$defs/DeployEnvironment"}},
+        "hosts": {"type": "array", "description": "Exact lowercase repository host names this verifier covers (1 to 16; not an IP address). At least one of hosts or repositories is required.", "minItems": 1, "maxItems": 16, "uniqueItems": true,
+          "items": {"type": "string", "maxLength": 253, "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+            "not": {"pattern": "(^|\\.)([0-9]+|0x[0-9a-f]*)$"}}},
+        "repositories": {"type": "array", "description": "Exact canonical repositories (<host>/<path>) this verifier covers (1 to 64). At least one of hosts or repositories is required.", "minItems": 1, "maxItems": 64, "uniqueItems": true,
+          "items": {"type": "string", "minLength": 3, "maxLength": 512, "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$"}}
+      },
+      "required": ["id", "name", "environments"],
+      "anyOf": [
+        {"required": ["hosts"]},
+        {"required": ["repositories"]}
+      ]
     },
     "TextLookupContributionID": {
       "type": "string",
@@ -1406,6 +1443,15 @@
       "properties": {
         "id": {"$ref": "#/$defs/ID"},
         "prefix": {"$ref": "#/$defs/ID"},
+        "routes": {
+          "type": "array",
+          "description": "Optional \"<METHOD> /<subpath>\" routes relative to /api/v1/<prefix>; empty keeps the whole prefix.",
+          "items": {
+            "type": "string",
+            "pattern": "^(GET|HEAD|POST|PUT|PATCH|DELETE) /[^?#\\s]*$",
+            "not": {"pattern": "\\.\\."}
+          }
+        },
         "features": {"type": "array", "items": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,47}$"}},
         "events": {"type": "array", "items": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,47}$"}},
         "receipts": {"type": "array", "items": {"$ref": "#/$defs/APIReceipt"}}
@@ -1545,7 +1591,7 @@
           "description": "Full pages only. Another declarative full page in this extension to open when this page is unsupported."
         },
         "hosts": {"type": "array", "items": {"$ref": "#/$defs/Host"}, "description": "launcher_section only."},
-        "icon": {"$ref": "view.schema.json#/$defs/NavIcon", "description": "nav_page only."},
+        "icon": {"$ref": "view.schema.json#/$defs/NavIcon", "description": "A nav_page, or a side_panel opened from a conversation (conversation)."},
         "icon_color": {"$ref": "view.schema.json#/$defs/Color", "description": "nav_page only: the icon's named color in the sidebar, the same colors as a row's icon_color, drawn only while the owner chose Colored sidebar icons (#10822); without it the icon stays the sidebar's neutral ink."},
         "opens": {"type": "string", "description": "overview_card, capsule_card and widget only: a nav_page or extension_page of the same extension."},
         "connector": {"type": "string", "description": "inbox_item only: one of the extension's own connectors."},
@@ -1553,7 +1599,8 @@
         "refresh_minutes": {"type": "integer", "minimum": 15, "maximum": 1440, "description": "widget only: how often the widget is drawn again on its own (30 when not said)."},
         "group": {"$ref": "#/$defs/UIGroup", "description": "nav_page only: the sidebar group the page goes in unless the user put it elsewhere (#9071). Title translated in l10n's groups."},
         "web_bundle": {"$ref": "#/$defs/WebBundle", "description": "An optional custom Web page for a full-page placement. A static-only page needs no RPC runtime."},
-        "upload": {"$ref": "#/$defs/UIUpload", "description": "Full pages and side panels only: the files a button of this page (action.upload) may take from the user."}
+        "upload": {"$ref": "#/$defs/UIUpload", "description": "Full pages and side panels only: the files a button of this page (action.upload) may take from the user."},
+        "conversation": {"type": "boolean", "description": "Experimental. side_panel only: the app offers the panel in a conversation's header and tells it which conversation is shown (UIParams.conversation). Needs assistant.read for Persona conversations, agents.read for Agent sessions."}
       },
       "required": ["id", "title", "placement"],
       "anyOf": [
@@ -1665,6 +1712,9 @@
         "connector": {"type": "string"},
         "bind": {"type": "string", "enum": ["qr", "code", "fields"]},
         "description": {"type": "string"},
+        "owner_reply": {"type": "boolean", "description": "This channel posts the turn's final answer back into the source conversation as the owner themselves, so the prompt addresses the chat directly and avoids duplicate sends."},
+        "default_purpose": {"type": "string", "enum": ["lark.agent", "assistant"], "description": "Optional model-configuration purpose for newly opened non-main conversations on this channel."},
+        "send_tools": {"type": "array", "maxItems": 8, "items": {"type": "string", "minLength": 1, "maxLength": 64}, "description": "Connector send tool names belonging to this channel's chat app that the assistant must not call again for the same conversation when owner_reply is true."},
         "capabilities": {"$ref": "#/$defs/ChannelCapabilities"}
       },
       "required": ["id", "name", "kind", "capabilities"]
@@ -1697,7 +1747,7 @@
       "required": ["id", "subscribe"]
     },
     "ShortcutItem": {
-      "description": "An action of the extension the system runs (docs \"System placements\"): Shortcuts and Siri on iPhone, Mac and Apple Watch. The hub asks the extension shortcut.run with the values.",
+      "description": "An action of the extension the system runs (docs \"System placements\"): Shortcuts and Siri on iPhone, Mac and Apple Watch. The hub asks the extension shortcut.run with the values. `quick` opts this action into the scoped quick-action contract: calls must carry the typed `quick` request and an owner approval bound to this declaration; the legacy string `values` form is then refused.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -1705,10 +1755,29 @@
         "title": {"type": "string", "minLength": 1, "maxLength": 40},
         "description": {"type": "string", "maxLength": 200},
         "params": {"type": "array", "maxItems": 8, "items": {"$ref": "#/$defs/ShortcutParam"}},
-        "ui": {"type": "string", "description": "A whole page of the same extension (nav_page or extension_page) the app opens to show more of the result."}
+        "ui": {"type": "string", "description": "A whole page of the same extension (nav_page or extension_page) the app opens to show more of the result."},
+        "quick": {"$ref": "#/$defs/QuickActionSpec"}
       },
       "required": ["id", "title"]
     },
+    "QuickActionSpec": {
+      "description": "The narrow declaration of one quick action. `audience=answer` allows approved answer devices and full devices; `full` allows full devices only. `sources` lists the entry surfaces that may run it. `min`/`max` bound an integer input and `max_text_bytes` bounds UTF-8 text; the extension still applies its own business validation. `requires_occurrence` demands a live, single-choice notification occurrence for notification-source calls.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "input_kind": {"$ref": "#/$defs/QuickInputKind"},
+        "audience": {"$ref": "#/$defs/QuickAudience"},
+        "sources": {"type": "array", "minItems": 1, "maxItems": 3, "uniqueItems": true, "items": {"$ref": "#/$defs/QuickSource"}},
+        "min": {"type": "integer", "x-go-pointer": true, "description": "integer input only; inclusive."},
+        "max": {"type": "integer", "x-go-pointer": true, "description": "integer input only; inclusive."},
+        "max_text_bytes": {"type": "integer", "minimum": 1, "maximum": 8192, "description": "text input only; maximum UTF-8 bytes."},
+        "requires_occurrence": {"type": "boolean"}
+      },
+      "required": ["input_kind", "audience", "sources"]
+    },
+    "QuickInputKind": {"type": "string", "enum": ["none", "option", "integer", "text"]},
+    "QuickAudience": {"type": "string", "enum": ["full", "answer"]},
+    "QuickSource": {"type": "string", "enum": ["watch", "shortcut", "notification"]},
     "ShortcutParam": {
       "description": "A value the shortcut asks for; it reaches the extension as a string (a toggle's \"true\" / \"false\").",
       "type": "object",

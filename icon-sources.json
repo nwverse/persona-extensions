@@ -226,6 +226,17 @@
       "source_sha256": "9346036d4cae654e064cc5ed832ffdb08cb1da887181d8df3593e452f407302f",
       "transformation": "The static SVG literal was extracted without executing the official TypeScript source. The missing standalone xlink namespace declaration was added. Google Chrome 145.0.7632.75 rasterized the original white symbol proportionally, centered on a 512x512 dark (#202020) canvas for contrast; no logo paths or colors were changed."
     },
+    "artifacts": {
+      "path": "assets/icon.png",
+      "source_id": "persona",
+      "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
+      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "format": "png",
+      "width": 1024,
+      "height": 1024,
+      "trademark_owner": "Persona / nwverse",
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+    },
     "arxiv": {
       "path": "assets/icon.png",
       "source_id": "raycast",

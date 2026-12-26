@@ -1,0 +1,39 @@
+{
+  "manifest_version": 1,
+  "id": "artifacts",
+  "name": "产物",
+  "version": "0.3.22",
+  "icon": "assets/icon.png",
+  "description": "在会话旁列出这个会话自己做出来的成品文件（文档、表格、图片、PDF、网页、压缩包等），排除源码改动与过程日志。每个会话只列自己的：派给 Agent 做的，在那个 Agent 的会话里看。支持搜索、置顶、按时间折叠，以及对 hub 本机 Markdown、文本、表格和图片的安全预览。不改动也不删除原文件。",
+  "publisher": "nwverse",
+  "homepage": "https://github.com/nwverse/persona-extensions/blob/main/extensions/artifacts/README.md",
+  "tags": ["产物", "文件", "预览", "会话"],
+  "engines": {"persona": ">=202612260000", "extension_protocol": 1},
+  "runtime": {
+    "command": {
+      "linux-amd64": "bin/artifacts-linux-amd64",
+      "linux-arm64": "bin/artifacts-linux-arm64",
+      "darwin-arm64": "bin/artifacts-darwin-arm64",
+      "darwin-amd64": "bin/artifacts-darwin-amd64"
+    }
+  },
+  "activation_events": ["on_startup"],
+  "permissions": {
+    "hub": [
+      "assistant.read",
+      "agents.read",
+      "machines.read"
+    ],
+    "storage": {
+      "keys": ["prefs"]
+    }
+  },
+  "contributes": {
+    "ui": [
+      {"id": "panel", "title": "产物", "placement": "side_panel", "icon": "doc", "conversation": true}
+    ],
+    "events": [
+      {"id": "refresh", "subscribe": ["agent.finished"]}
+    ]
+  }
+}
