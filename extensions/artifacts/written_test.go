@@ -39,3 +39,27 @@ func TestWhatACommandWrote(t *testing.T) {
 		}
 	}
 }
+
+// What a Persona conversation wrote is told by whole paths; what is only passed to a program, or is copied from
+// elsewhere, is not its own.
+func TestWhatAPersonaConversationWrote(t *testing.T) {
+	sh := &ownShell{home: "/chat", made: func(p string) bool { return p == "/chat/mine.png" }}
+	for _, step := range []struct{ command, want string }{
+		{"echo a > a.md; echo b > /b/b.md", "/b/b.md /chat/a.md"},
+		{"python3 check.py /agent/REPORT.md; cat /agent/a.md | tee /b/copy.md", "/b/copy.md"},
+		{"S=~/out; for f in one two; do ffmpeg -i in.mp4 \"$S/$f.png\"; done", "~/out/one.png ~/out/two.png"},
+		{"cp mine.png /b/; cp /agent/theirs.png /b/", "/b/mine.png"},
+		{"echo x > $UNKNOWN/x.md", ""},
+		{"python3 - <<'EOF'\nout='/b'\nplt.savefig(os.path.join(out, 'p.png'))\nimg.save(f'{out}/q.png')\nprint(open('/agent/r.md').read())\nEOF", "/b/p.png /b/q.png"},
+		{"cd /work && pandoc /agent/r.md -o r.pdf", "/work/r.pdf"},
+		{"echo y > y.md", "/chat/y.md"}, // each command starts where the conversation is
+		{"sed -i s/a/b/ /agent/r.md; docker cp box:/x.png /b/x.png", ""},
+	} {
+		input, _ := json.Marshal(map[string]string{"command": step.command})
+		got, _ := sh.writes("Bash", input)
+		slices.Sort(got)
+		if s := strings.Join(slices.Compact(got), " "); s != step.want {
+			t.Errorf("%s: wrote %q, want %q", step.command, s, step.want)
+		}
+	}
+}

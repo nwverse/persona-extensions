@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -187,6 +188,9 @@ func (a *App) renderView(ctx context.Context, r *ext.UIRequest, st pageState, fo
 		v.RefreshAfter = 15
 		return v
 	}
+	if a.Collector.Blind(focus) {
+		return noticeView(t, st, "info", t.blindTitle, t.blindDetail)
+	}
 	if err != nil && len(files) == 0 {
 		return a.emptyErrorView(t, st)
 	}
@@ -205,9 +209,6 @@ func (a *App) renderView(ctx context.Context, r *ext.UIRequest, st pageState, fo
 	}
 
 	v := a.renderListView(t, now, files, prefs, st)
-	if a.Collector.Blind(focus) {
-		v.Sections = append(v.Sections, wire.Section{Key: "blind", Items: []wire.Component{{Type: wire.ComponentText, Text: t.onlyHandedOver, Style: "caption"}}})
-	}
 	if !done {
 		// Files already found stay; an empty list says it is still looking.
 		loading := wire.Section{Key: "reading", Items: []wire.Component{{Type: wire.ComponentLoading, Text: t.reading}}}
@@ -300,6 +301,7 @@ func (a *App) renderListView(t *texts, now time.Time, files []Artifact, prefs Pr
 	}
 
 	// Split into Pinned, Recent, and Earlier (collapsed by month on long lists).
+	folders := foldersOfNamesakes(listed)
 	pinnedByID := make(map[string]int, len(prefs.Pinned))
 	for i, pe := range prefs.Pinned {
 		pinnedByID[pe.ID] = i
@@ -325,7 +327,7 @@ func (a *App) renderListView(t *texts, now time.Time, files []Artifact, prefs Pr
 	if len(pinned) > 0 {
 		items := make([]wire.Component, 0, len(pinned))
 		for _, art := range pinned {
-			items = append(items, a.artifactRow(t, now, art, true))
+			items = append(items, a.artifactRow(t, now, art, folders[art.ID], true))
 		}
 		sections = append(sections, wire.Section{
 			Key:   "pinned",
@@ -369,7 +371,7 @@ func (a *App) renderListView(t *texts, now time.Time, files []Artifact, prefs Pr
 	if len(recent) > 0 {
 		items := make([]wire.Component, 0, len(recent))
 		for _, art := range recent {
-			items = append(items, a.artifactRow(t, now, art, false))
+			items = append(items, a.artifactRow(t, now, art, folders[art.ID], false))
 		}
 		secTitle := ""
 		if len(pinned) > 0 || len(buckets) > 0 {
@@ -385,7 +387,7 @@ func (a *App) renderListView(t *texts, now time.Time, files []Artifact, prefs Pr
 	for _, b := range buckets {
 		items := make([]wire.Component, 0, len(b.items))
 		for _, art := range b.items {
-			items = append(items, a.artifactRow(t, now, art, false))
+			items = append(items, a.artifactRow(t, now, art, folders[art.ID], false))
 		}
 		sections = append(sections, wire.Section{
 			Key:         "earlier_" + b.key,
@@ -430,8 +432,35 @@ func fitRowLimits(sections []wire.Section) {
 	}
 }
 
-func (a *App) artifactRow(t *texts, now time.Time, art Artifact, pinned bool) wire.Component {
+// foldersOfNamesakes tells files of one name apart by as much of the end of their folders as it takes; a file whose name
+// is the only one of its kind has none.
+func foldersOfNamesakes(files []Artifact) map[string]string {
+	byTitle := map[string][]Artifact{}
+	for _, art := range files {
+		byTitle[art.Title] = append(byTitle[art.Title], art)
+	}
+	folders := map[string]string{}
+	for _, same := range byTitle {
+		for depth := 1; len(same) > 1 && depth <= 4; depth++ {
+			seen := map[string]bool{}
+			for _, art := range same {
+				parts := strings.Split(strings.Trim(path.Dir(art.CanonicalPath), "/"), "/")
+				folder := strings.Join(parts[max(len(parts)-depth, 0):], "/")
+				folders[art.ID], seen[folder] = folder, true
+			}
+			if len(seen) == len(same) {
+				break
+			}
+		}
+	}
+	return folders
+}
+
+func (a *App) artifactRow(t *texts, now time.Time, art Artifact, folder string, pinned bool) wire.Component {
 	var parts []string
+	if folder != "" {
+		parts = append(parts, truncateMiddle(folder, 40))
+	}
 	if !art.IsLocal && strings.TrimSpace(art.MachineName) != "" {
 		parts = append(parts, fmt.Sprintf(t.onComputer, art.MachineName))
 	}
@@ -788,6 +817,15 @@ func kindColor(k ArtifactKind) string {
 	default:
 		return "gray"
 	}
+}
+
+// truncateMiddle keeps both ends of a folder: what tells two apart may be in either.
+func truncateMiddle(s string, maxLen int) string {
+	r := []rune(s)
+	if len(r) <= maxLen {
+		return s
+	}
+	return string(r[:maxLen/2-1]) + "…" + string(r[len(r)-maxLen/2:])
 }
 
 func truncateRunes(s string, maxLen int) string {

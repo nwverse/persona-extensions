@@ -56,7 +56,11 @@ type hubSessionItem struct {
 	Text      string          `json:"text"`
 	ToolName  string          `json:"tool_name"`
 	ToolInput json.RawMessage `json:"tool_input"`
-	Withdrawn bool            `json:"withdrawn"`
+	ToolUseID string          `json:"tool_use_id"`
+	Outcome   *struct {
+		DurationMS int64 `json:"duration_ms"`
+	} `json:"outcome"`
+	Withdrawn bool `json:"withdrawn"`
 }
 
 // itemsPage is one page of an Agent session, oldest first. History names the session's lines: once it changes, their
@@ -182,7 +186,14 @@ type conversation struct {
 	created map[string]bool
 	names   map[string]bool
 	said    map[string]bool
+	// shell follows the commands of a Persona conversation, whose own files are only those it wrote itself; nil for an
+	// Agent session, where one it hands over is its own too.
+	shell *ownShell
+	// runs are the commands of a Persona conversation that wrote files, or named some they may have written.
+	runs []commandRun
 
+	id      string
+	local   bool   // its files are on the hub's own computer
 	host    string // the computer the session is on
 	after   int    // the last line read
 	texts   int    // of a Persona conversation, the last line read of its words (assistant.messages)
@@ -201,6 +212,10 @@ func (cv *conversation) fork() *conversation {
 	next := *cv
 	next.files, next.cited, next.wrote = maps.Clone(cv.files), slices.Clone(cv.cited), maps.Clone(cv.wrote)
 	next.created, next.names, next.said = maps.Clone(cv.created), maps.Clone(cv.names), maps.Clone(cv.said)
+	next.runs = slices.Clone(cv.runs)
+	if cv.shell != nil {
+		next.shell = &ownShell{home: cv.shell.home}
+	}
 	return &next
 }
 
@@ -233,6 +248,9 @@ func (cv *conversation) artifacts() []Artifact {
 
 // commanded reports whether a command wrote the file at p: by its whole path, or by as much of its end as the command said.
 func (cv *conversation) commanded(p string) bool {
+	if cv.shell != nil {
+		return cv.names[p] || cv.wroteByCommand(p)
+	}
 	for end := p; ; {
 		if cv.names[end] {
 			return true
@@ -265,16 +283,40 @@ func (cv *conversation) add(it hubSessionItem, artifact func(raw string, explici
 	switch {
 	case handsOver(it.ToolName):
 		for _, p := range toolPaths(it.ToolInput) {
-			if art, ok := artifact(p, true); ok {
+			if art, ok := artifact(p, true); ok && cv.shell == nil {
 				addArtifact(cv.files, art)
+			} else if ok {
+				cv.cited = append(cv.cited, art)
 			}
 		}
+	case cv.shell != nil && changes(it.ToolName) && !adds(it.ToolInput): // it may be an Agent's
 	case creates(it.ToolName), changes(it.ToolName):
 		for _, p := range toolPaths(it.ToolInput) {
+			if art, ok := artifact(p, true); ok {
+				cv.names[art.CanonicalPath] = true // also one of a kind that is listed only when handed over
+			}
 			if art, ok := artifact(p, false); ok {
 				addArtifact(cv.wrote, art)
-				cv.created[art.ID] = cv.created[art.ID] || creates(it.ToolName)
+				cv.created[art.ID] = cv.created[art.ID] || creates(it.ToolName) || cv.shell != nil
 			}
+		}
+	case cv.shell != nil:
+		canonical := func(p string) string {
+			if art, ok := artifact(p, true); ok {
+				return art.CanonicalPath
+			}
+			return p
+		}
+		cv.shell.made = func(p string) bool {
+			p = canonical(p)
+			return cv.names[p] || slices.ContainsFunc(cv.runs, func(run commandRun) bool { return slices.Contains(run.wrote, p) }) || cv.id != "" && strings.Contains(p, cv.id) || strings.Contains(p, "/generated_images/")
+		}
+		paths, named := cv.shell.writes(it.ToolName, it.ToolInput)
+		for i, p := range paths {
+			paths[i] = canonical(p)
+		}
+		if len(paths)+len(named) > 0 {
+			cv.runs = append(cv.runs, commandRun{id: it.ToolUseID, wrote: paths, named: named, from: it.TS, to: it.TS})
 		}
 	default:
 		for _, name := range writtenPaths(it.ToolName, it.ToolInput) {
@@ -288,14 +330,14 @@ func (cv *conversation) add(it hubSessionItem, artifact func(raw string, explici
 	}
 }
 
-// hear takes in a reply: a file it hands over is the conversation's own, one it only names has to be written by it too.
-func (cv *conversation) hear(text string, home HomeAliases, linked bool, artifact func(raw string, explicit bool) (Artifact, bool)) {
+// hear takes in a reply. A file an Agent hands over is its own; any other named in it has to be written by it too.
+func (cv *conversation) hear(text string, home HomeAliases, artifact func(raw string, explicit bool) (Artifact, bool)) {
 	for _, name := range namesIn(text) {
 		cv.said[name] = true
 	}
 	for _, m := range ExtractDeliverablePathsForHome(text, home) {
-		given := m.Explicit || linked && m.Linked
-		if art, ok := artifact(m.Path, given); ok && given {
+		given := m.Explicit || cv.shell != nil && m.Linked
+		if art, ok := artifact(m.Path, given); ok && given && cv.shell == nil {
 			addArtifact(cv.files, art)
 		} else if ok {
 			cv.cited = append(cv.cited, art)
@@ -394,8 +436,8 @@ func (c *Collector) Show(ctx context.Context, focus Focus, force bool) (files []
 	return files, done, err
 }
 
-// Blind reports whether focus is a Persona conversation whose tool calls the hub does not give, so that a file it wrote
-// and only spoke of is missing.
+// Blind reports whether focus is a Persona conversation whose tool calls the hub does not give, so that nobody can tell
+// which files it wrote.
 func (c *Collector) Blind(focus Focus) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -482,10 +524,14 @@ func (c *Collector) readPersona(ctx context.Context, focus Focus, cv *conversati
 	if err != nil {
 		return false, err
 	}
+	cv.local = machineID == ""
+	if cv.id, cv.shell = focus.ID, cmp.Or(cv.shell, &ownShell{}); cv.shell.home == "" && cv.host != "" {
+		cv.shell.home, _ = c.source.SessionCwd(ctx, cv.host, focus.ID) // without it, only whole paths are known
+	}
 	for _, msg := range page.Messages {
 		cv.texts = max(cv.texts, msg.Seq)
 		if msg.Role == wire.AssistantRoleAssistant {
-			cv.hear(msg.Text, home, true, func(raw string, explicit bool) (Artifact, bool) {
+			cv.hear(msg.Text, home, func(raw string, explicit bool) (Artifact, bool) {
 				return c.artifact(raw, explicit, machineID, machineName, msg.At)
 			})
 		}
@@ -557,12 +603,19 @@ func (c *Collector) addItems(ctx context.Context, id string, cv *conversation, p
 			continue
 		}
 		switch {
+		case it.Kind == "tool_result" && cv.shell != nil:
+			for i := len(cv.runs) - 1; i >= 0; i-- {
+				if cv.runs[i].id == it.ToolUseID {
+					cv.runs[i].end(it)
+					break
+				}
+			}
 		case it.Kind == "tool_use":
 			cv.add(it, func(raw string, explicit bool) (Artifact, bool) {
 				return c.artifact(c.absolute(ctx, id, cv, raw), explicit, machineID, machineName, it.TS)
 			})
 		case words && it.Kind == "text" && it.Role == "assistant":
-			cv.hear(it.Text, home, false, func(raw string, explicit bool) (Artifact, bool) {
+			cv.hear(it.Text, home, func(raw string, explicit bool) (Artifact, bool) {
 				return c.artifact(raw, explicit, machineID, machineName, it.TS)
 			})
 		}

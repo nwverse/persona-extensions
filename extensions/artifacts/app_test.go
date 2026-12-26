@@ -70,6 +70,7 @@ type fakeHubSource struct {
 	msgs     map[string][]wire.AssistantMessage
 	pageSize int
 	failure  error
+	wroteAll string   // the computer where every file a Persona conversation hands over was written by it
 	asked    []string // sessions whose lines were given
 	calls    atomic.Int32
 }
@@ -87,7 +88,12 @@ func pageAfter[T any](all []T, after, size int, seq func(T) int) (page []T, more
 	return page, false
 }
 
-func (f *fakeHubSource) Machines(context.Context) ([]hubMachine, error) { return f.machines, f.failure }
+func (f *fakeHubSource) Machines(context.Context) ([]hubMachine, error) {
+	if f.wroteAll != "" {
+		return []hubMachine{{ID: f.wroteAll, Kind: "local"}}, f.failure
+	}
+	return f.machines, f.failure
+}
 
 func (f *fakeHubSource) SessionCwd(context.Context, string, string) (string, error) {
 	return f.cwd, f.failure
@@ -98,11 +104,20 @@ func (f *fakeHubSource) SessionItems(_ context.Context, mid, sid string, after i
 	if f.failure != nil {
 		return itemsPage{}, f.failure
 	}
-	if _, ok := f.items[mid+"/"+sid]; !ok {
+	lines, ok := f.items[mid+"/"+sid]
+	if !ok && mid == f.wroteAll {
+		for _, msg := range f.msgs[sid] {
+			for _, m := range reFileLine.FindAllStringSubmatch(msg.Text, -1) {
+				input, _ := json.Marshal(map[string]string{"file_path": m[1]})
+				lines, ok = append(lines, hubSessionItem{Seq: msg.Seq, TS: msg.At, Kind: "tool_use", ToolName: "Write", ToolInput: input}), true
+			}
+		}
+	}
+	if !ok {
 		return itemsPage{}, errGone
 	}
 	f.asked = append(f.asked, sid)
-	items, more := pageAfter(f.items[mid+"/"+sid], after, f.pageSize, func(it hubSessionItem) int { return it.Seq })
+	items, more := pageAfter(lines, after, f.pageSize, func(it hubSessionItem) int { return it.Seq })
 	return itemsPage{Items: items, MoreAfter: more, History: f.history}, nil
 }
 
@@ -276,6 +291,24 @@ func TestLocalizationCompleteness(t *testing.T) {
 		}
 		if doc.Name == "" || doc.Description == "" || doc.UI[uiPagePanel] == "" {
 			t.Fatalf("%s missing required manifest translation fields: %+v", langFile, doc)
+		}
+	}
+}
+
+// Files of one name show the folder that tells them apart; the others stay plain.
+func TestNamesakesShowTheirFolder(t *testing.T) {
+	now := time.Date(2026, 12, 25, 14, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	src := messagesNaming(now, "/work/one/REPORT.md", "/work/two/REPORT.md", "/work/a/out/map.png", "/work/b/out/map.png", "/work/one/plan.md")
+	app := &App{Collector: NewCollector(src, "/home/alex-example", clock), Now: clock}
+	got := map[string]bool{}
+	for _, row := range panel(t, app, tripChat, pageState{}, "", nil).Sections[0].Items {
+		folder, _, _ := strings.Cut(row.Subtitle, " · ")
+		got[row.Title+" in "+folder] = true
+	}
+	for _, want := range []string{"REPORT.md in one", "REPORT.md in two", "map.png in a/out", "map.png in b/out", "plan.md in Just now"} {
+		if !got[want] {
+			t.Errorf("no row %q: %v", want, got)
 		}
 	}
 }

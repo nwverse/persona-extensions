@@ -32,7 +32,7 @@ func messagesNaming(at time.Time, paths ...string) *fakeHubSource {
 		msgs = append(msgs, wire.AssistantMessage{Seq: i + 1, At: at, Role: "assistant", Text: "file: " + p})
 	}
 	return &fakeHubSource{
-		msgs: map[string][]wire.AssistantMessage{"conv": msgs},
+		wroteAll: "hub", msgs: map[string][]wire.AssistantMessage{"conv": msgs},
 	}
 }
 

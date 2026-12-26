@@ -12,12 +12,13 @@ Each conversation lists only what it made itself. The panel opens from the heade
 
 | Beside | Listed |
 | --- | --- |
-| A Persona conversation | Files a Persona reply hands over (a `file:` line, or a Markdown link or picture that opens a local file), and files its replies mention that it also wrote itself. |
+| A Persona conversation | Files its own tools wrote and its replies mention or hand over. A file an Agent made is not listed, also when Persona gives you a link to it. |
 | An Agent session | Files the session hands over (a `file:` line, or a tool that sends a file), and files its replies mention that it also wrote itself. |
 | A conversation without files, or no conversation | An empty state. Files of other conversations are never shown instead. |
 
-- “Wrote itself” means that one of the conversation's own tool calls wrote the file: a tool that writes or edits files, or a command that produces it. A file it only read, listed, checked or named in a message to an Agent is not its own. A file written but never mentioned is not listed.
-- What a dispatched Agent made is in that Agent's session, not in the Persona conversation that sent it out. A file an Agent made and Persona then handed to you belongs to the Persona conversation, and to the Agent's session as well if the Agent handed it over too.
+- “Wrote” means that one of the conversation's own tool calls wrote the file: a tool that writes files, or a command that produces it. A file it only read, listed, checked, edited after an Agent, copied from elsewhere or named in a message to an Agent is not its own. A file written but never mentioned is not listed.
+- What a dispatched Agent made is in that Agent's session, not in the Persona conversation that sent it out.
+- Files of one name in a list show the folder that tells them apart.
 - Lists of more than 8 files have a search box, and files older than 7 days fold by month.
 - The `⋯` menu pins a file, copies its path or removes it from the list. A removed file comes back when the conversation hands it over again later, or with **Restore all**, which restores the files of this conversation. Pins and removals belong to the file, so a file listed in two conversations is pinned or removed in both.
 - Markdown, text, CSV/TSV and pictures (PNG, JPEG, WebP, GIF) on the hub's computer preview in the panel. In a Markdown preview only https links work; links within the document or to other files show as text. For other formats, and files on another computer, the panel shows where the file is, with **Copy path**.
@@ -81,6 +82,6 @@ Both artifact discovery and local file preview share the exact same hidden-direc
 
 - **No cross-computer file preview or native file download**: Extension Hub scopes do not expose remote file downloads (`GET /api/v1/machines/{mid}/file`) or `persona://file/...` actions yet. Remote files and unsupported formats (PDF, HTML, Office documents) display their location on the original computer with a **Copy path** action.
 - **Files nobody hands over**: a file a command wrote is not listed when no reply names it. One that is named, but was neither written with a file tool nor named in a command, needs a `file:` line.
-- **Files told from commands**: which files a command wrote is worked out from its text. A script that writes a file under a name it does not show in the command is missed; such a file needs a `file:` line. Rarely, a file that a script only read is taken for one it wrote, or one with the same name in a folder the command does not say.
-- **Persona conversations no longer in the hub's list**: their tool calls cannot be read, so only files handed over are listed, and the panel says so.
+- **Files told from commands**: which files a command wrote is worked out from its text. For a Persona conversation, a command that does not say which folder a file is in counts only when the file was last written while that command ran, on the hub's computer. So a file that a script wrote without naming it, or that was changed again later, can be missing. In an Agent's session, such a file needs a `file:` line.
+- **Persona conversations no longer in the hub's list**: their tool calls cannot be read, so nobody can tell which files they made, and the panel says so.
 - **Very long replies**: the hub shortens them for extensions, and a `file:` line past the cut is not seen.
