@@ -27,6 +27,9 @@ func TestViewsStayWithinHubLimits(t *testing.T) {
 	for _, chars := range []string{"a", "行"} {
 		write("long-"+fmt.Sprint(len(chars))+".md", strings.Repeat(chars, 60000))
 	}
+	write("own-links.md", "[Top](#top) ![map](map.png) [notes](../notes.md) [site](https://example.com/a) [old](http://example.com)\n```\n[a](b)\n```\n")
+	write("reference-links.md", "See [the notes][n].\n\n[n]: ../notes.md\n<b>bold</b>\n")
+	write("unfinished.md", "a [link](\n#top) and `code\n")
 	write("wide.csv", strings.Repeat("name,", 21)+"last\n"+strings.Repeat(strings.Repeat("1,", 21)+"2\n", 200))
 	write("one-huge-cell.csv", "name\n\""+strings.Repeat("a", 60000))
 	write("header-only.csv", "name,price\n")

@@ -59,6 +59,7 @@ type texts struct {
 	errorDetail        string
 	closedTitle        string // the hub does not let the extension read the conversation
 	closedDetail       string
+	onlyHandedOver     string // the tool calls of a Persona conversation are not given
 
 	hiddenSummary     string // %d -> count
 	listCut           string // %d -> count
@@ -134,6 +135,7 @@ var zhHansTexts = &texts{
 	errorDetail:        "请确认扩展已获得只读权限，然后点刷新重试。",
 	closedTitle:        "「产物」读不到这个会话",
 	closedDetail:       "Persona 没有把这个会话给扩展看，所以不知道它做过哪些文件。多半是会话涉及健康、财务等个人信息，可以在扩展设置里「产物」的「可读取的个人信息」中允许。",
+	onlyHandedOver:     "读不到这个会话的操作记录，所以只列了它直接交给你的文件。",
 
 	hiddenSummary:     "已从列表移出 %d 项（原文件未受影响）",
 	listCut:           "这里显示最近 %d 个。更早的可以搜索。",
@@ -211,6 +213,7 @@ var enTexts = &texts{
 	errorDetail:        "Check that the extension has read-only permissions, then tap Refresh.",
 	closedTitle:        "Artifacts cannot read this conversation",
 	closedDetail:       "Persona does not show this conversation to extensions, so what was made here is unknown. Usually it has personal information such as health or finance. You can allow it in the settings of the Artifacts extension, under Personal information it may read.",
+	onlyHandedOver:     "The steps of this conversation cannot be read, so only files it handed to you are listed.",
 
 	hiddenSummary:     "%d items removed from list (original files untouched)",
 	listCut:           "Showing the latest %d. Search to find older ones.",
@@ -288,6 +291,7 @@ var jaTexts = &texts{
 	errorDetail:        "拡張機能に読み取り権限があるか確認して、更新を押してください。",
 	closedTitle:        "「成果物」はこの会話を読めません",
 	closedDetail:       "Persona がこの会話を拡張機能に見せていないため、ここで何が作られたかは分かりません。多くは健康や財務などの個人情報を含む会話です。拡張機能「成果物」の設定の「読み取れる個人情報」で許可できます。",
+	onlyHandedOver:     "この会話の操作記録を読めないため、直接渡されたファイルだけを表示しています。",
 
 	hiddenSummary:     "%d 件を一覧から非表示中（元のファイルはそのまま）",
 	listCut:           "最新の %d 件を表示しています。古いものは検索できます。",

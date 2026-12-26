@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,10 +27,21 @@ func TestEachConversationListsOnlyItsOwnFiles(t *testing.T) {
 			{Seq: 2, Role: "assistant", Text: "file: /work/trip/by-persona.md"},
 			{Seq: 3, Role: "assistant", Text: "The Agent wrote `/work/trip/by-worker.md` and /work/trip/draft.md."},
 			{Seq: 4, Role: "assistant", Text: "Here is the plan:\nfile: /work/trip/handed-on.md"},
-			{Seq: 5, Role: "assistant", Text: "See [the table](/work/trip/linked.csv) and ![map](/work/trip/map%20v2.png)"},
+			{Seq: 6, Role: "assistant", Text: "行程写到了方案.md，图在 `/work/trip/route.png`。The Agent's /work/trip/agent.md and /work/trip/seen.png look right, and I sent /work/trip/asked.md back."},
+			{Seq: 7, Role: "assistant", Text: "See [the table](/work/trip/linked.csv) and ![map](/work/trip/map%20v2.png)"},
 		},
 		"empty": {{Seq: 1, Role: "assistant", Text: "Hello"}},
 	}, map[string][]map[string]any{
+		"chat": {
+			use("Write", map[string]any{"file_path": "/work/trip/方案.md", "content": "see agent.md"}),
+			use("Write", map[string]any{"file_path": "/work/trip/scratch.md"}), // never spoken of
+			use("Bash", map[string]any{"command": "cd /work/trip && python3 draw.py --out route.png"}),
+			use("Read", map[string]any{"file_path": "/work/trip/agent.md"}),
+			use("Bash", map[string]any{"command": "ls -la /work/trip/seen.png; head -5 /work/trip/agent.md | grep -c plan"}),
+			use("mcp__persona__a2a_send", map[string]any{"text": "please fix /work/trip/asked.md"}),
+			say("file: /work/trip/said-in-items-only.md"),
+		},
+		"private": {use("Write", map[string]any{"file_path": "/work/trip/secret.md"})},
 		"worker": {
 			use("Read", map[string]any{"file_path": "/work/trip/brief.md"}),
 			use("Write", map[string]any{"file_path": "/work/trip/draft.md"}),
@@ -46,18 +58,18 @@ func TestEachConversationListsOnlyItsOwnFiles(t *testing.T) {
 	agent := func(id string) *wire.UIConversation {
 		return &wire.UIConversation{Kind: wire.UIConversationKindAgent, ID: wire.UIConversationID(id), MachineID: "m1"}
 	}
-	all := []string{"uploaded.md", "by-persona.md", "by-worker.md", "draft.md", "handed-on.md", "linked.csv", "map v2.png", "brief.md", "chart.png", "sent.xlsx", "by-alone.md"}
+	all := []string{"uploaded.md", "by-persona.md", "by-worker.md", "draft.md", "handed-on.md", "linked.csv", "map v2.png", "brief.md", "chart.png", "sent.xlsx", "by-alone.md", "方案.md", "scratch.md", "route.png", "agent.md", "seen.png", "asked.md", "said-in-items-only.md", "secret.md"}
 	for _, step := range []struct {
 		name string
 		at   *wire.UIConversation
 		want string
 	}{
 		{"the Agent sent out", agent("worker"), "by-worker.md draft.md chart.png sent.xlsx"},
-		{"the Persona conversation, with a file the Agent made and Persona handed over", chat, "by-persona.md handed-on.md linked.csv map v2.png"},
+		{"the Persona conversation, with a file the Agent made and Persona handed over", chat, "by-persona.md handed-on.md linked.csv map v2.png 方案.md route.png"},
 		{"an Agent of its own", agent("alone"), "by-alone.md"},
 		{"a conversation that made nothing", empty, ""},
 		{"no conversation", nil, ""},
-		{"back to the Persona conversation", chat, "by-persona.md handed-on.md linked.csv map v2.png"},
+		{"back to the Persona conversation", chat, "by-persona.md handed-on.md linked.csv map v2.png 方案.md route.png"},
 		{"back to the Agent", agent("worker"), "by-worker.md draft.md chart.png sent.xlsx"},
 	} {
 		view := panelBeside(t, app, step.at)
@@ -75,10 +87,19 @@ func TestEachConversationListsOnlyItsOwnFiles(t *testing.T) {
 			t.Errorf("%s: no empty state: %s", step.name, raw)
 		}
 	}
+	// "empty" has words but no tool calls for this extension, and the panel says what that leaves out.
+	for c, want := range map[*wire.UIConversation]bool{empty: true, chat: false} {
+		if raw, _ := json.Marshal(panelBeside(t, app, c)); strings.Contains(string(raw), enTexts.onlyHandedOver) != want {
+			t.Errorf("%s: says the steps cannot be read = %v, want %v", c.ID, !want, want)
+		}
+	}
 	// The hub says "not found" of a conversation it keeps from extensions. That is not "nothing was made".
 	raw, _ := json.Marshal(panelBeside(t, app, &wire.UIConversation{Kind: wire.UIConversationKindAssistant, ID: "private"}))
 	if !strings.Contains(string(raw), enTexts.closedTitle) || strings.Contains(string(raw), enTexts.emptyTitle) {
 		t.Errorf("a conversation the extension may not read: %s", raw)
+	}
+	if src := app.Collector.source.(*fakeHubSource); slices.Contains(src.asked, "private") {
+		t.Error("asked for the tool calls of a conversation the extension may not read")
 	}
 }
 

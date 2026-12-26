@@ -12,14 +12,15 @@ Each conversation lists only what it made itself. The panel opens from the heade
 
 | Beside | Listed |
 | --- | --- |
-| A Persona conversation | Files a Persona reply hands over: a `file:` line, or a Markdown link or picture that opens a local file. A path a reply only mentions is not listed, because Persona mostly mentions files its Agents made. |
-| An Agent session | Files the session hands over (a `file:` line, or a tool that sends a file), and files its replies mention that it also handled with a tool other than reading, such as writing them or naming them in a command. |
+| A Persona conversation | Files a Persona reply hands over (a `file:` line, or a Markdown link or picture that opens a local file), and files its replies mention that it also wrote itself. |
+| An Agent session | Files the session hands over (a `file:` line, or a tool that sends a file), and files its replies mention that it also wrote itself. |
 | A conversation without files, or no conversation | An empty state. Files of other conversations are never shown instead. |
 
+- “Wrote itself” means that one of the conversation's own tool calls wrote the file: a tool that writes or edits files, or a command that produces it. A file it only read, listed, checked or named in a message to an Agent is not its own. A file written but never mentioned is not listed.
 - What a dispatched Agent made is in that Agent's session, not in the Persona conversation that sent it out. A file an Agent made and Persona then handed to you belongs to the Persona conversation, and to the Agent's session as well if the Agent handed it over too.
 - Lists of more than 8 files have a search box, and files older than 7 days fold by month.
 - The `⋯` menu pins a file, copies its path or removes it from the list. A removed file comes back when the conversation hands it over again later, or with **Restore all**, which restores the files of this conversation. Pins and removals belong to the file, so a file listed in two conversations is pinned or removed in both.
-- Markdown, text, CSV/TSV and pictures (PNG, JPEG, WebP, GIF) on the hub's computer preview in the panel. For other formats, and files on another computer, the panel shows where the file is, with **Copy path**.
+- Markdown, text, CSV/TSV and pictures (PNG, JPEG, WebP, GIF) on the hub's computer preview in the panel. In a Markdown preview only https links work; links within the document or to other files show as text. For other formats, and files on another computer, the panel shows where the file is, with **Copy path**.
 - A local file that was moved or deleted stays listed and says so.
 
 The entry ships hidden: turn on **Extension panels** in Settings › Interface Layout, in the toolbar or in the ⋯ menu.
@@ -51,14 +52,15 @@ Every requested permission is read-only (plus the extension's own preference and
 
 | Permission | Scope / Key | Why it is needed |
 | --- | --- | --- |
-| `assistant.read` | Hub RPC | Read the replies of the Persona conversation beside the panel. |
-| `agents.read` | Hub HTTP | Read the Agent session beside the panel, and be told when it ends. |
+| `assistant.read` | Hub RPC | Read the replies of the Persona conversation beside the panel, and learn whether you let this extension read it. |
+| `agents.read` | Hub HTTP | Read the Agent session beside the panel, and be told when it ends. For a Persona conversation, find the files its own tool calls wrote. |
 | `machines.read` | Hub HTTP | Tell files on the hub's computer from files on other computers, and name those. |
 | `storage` | Key `prefs` | Keep pins and removed files. |
 
 ## How it reads
 
 - Only the conversation beside the panel is read, and only while the panel is open. The first time it is read from its first line to its last, 500 lines a page; after that, only what is new. Up to 64 conversations stay in memory, and nothing about files is stored.
+- For a Persona conversation the words are read first, every time. When Persona keeps them from this extension, its tool calls are not asked for either.
 - A conversation is read again after 45 seconds at the earliest, or when the Agent session ends. **Refresh** reads it from the start, so files of messages that were taken back go away.
 - What is known shows at once. A conversation nothing is known of waits up to 3 seconds, then says it is still looking and fills in as it reads.
 
@@ -79,5 +81,6 @@ Both artifact discovery and local file preview share the exact same hidden-direc
 
 - **No cross-computer file preview or native file download**: Extension Hub scopes do not expose remote file downloads (`GET /api/v1/machines/{mid}/file`) or `persona://file/...` actions yet. Remote files and unsupported formats (PDF, HTML, Office documents) display their location on the original computer with a **Copy path** action.
 - **Files nobody hands over**: a file a command wrote is not listed when no reply names it. One that is named, but was neither written with a file tool nor named in a command, needs a `file:` line.
-- **What Persona did with tools**: extensions see the words of a Persona conversation, not its tool calls, so a file Persona wrote but only mentioned is not listed.
+- **Files told from commands**: which files a command wrote is worked out from its text. A script that writes a file under a name it does not show in the command is missed; such a file needs a `file:` line. Rarely, a file that a script only read is taken for one it wrote.
+- **Persona conversations no longer in the hub's list**: their tool calls cannot be read, so only files handed over are listed, and the panel says so.
 - **Very long replies**: the hub shortens them for extensions, and a `file:` line past the cut is not seen.

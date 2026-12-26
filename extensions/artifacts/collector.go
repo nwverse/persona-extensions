@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,11 +13,12 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -168,17 +170,24 @@ type Focus struct {
 	ID        string
 }
 
-// conversation is what one conversation is known to have made. Nothing in it comes from another conversation.
+// conversation is what one conversation is known to have made. Nothing in it comes from another conversation. Its own
+// are the files it handed over, and those it wrote and also spoke of in a reply.
 type conversation struct {
 	files map[string]Artifact
-	// cited are files an Agent named in passing. Its own are those it also handled with something other than a reading
-	// tool (handled, by file name).
+	// cited are files a reply named by path; written are files a tool wrote, by the whole path (wrote, created with it)
+	// or by the name in a command (names). said are the file names in replies.
 	cited   []Artifact
-	handled map[string]bool
+	wrote   map[string]Artifact
+	created map[string]bool
+	names   map[string]bool
+	said    map[string]bool
 
+	host    string // the computer the session is on
 	after   int    // the last line read
+	texts   int    // of a Persona conversation, the last line read of its words (assistant.messages)
 	history string // itemsPage.History
 	cwd     string
+	blind   bool // the hub gives this conversation's words but not its tool calls
 
 	whole  bool // read to its end at least once
 	readAt time.Time
@@ -188,23 +197,90 @@ type conversation struct {
 }
 
 func (cv *conversation) fork() *conversation {
-	return &conversation{files: maps.Clone(cv.files), cited: slices.Clone(cv.cited), handled: maps.Clone(cv.handled),
-		after: cv.after, history: cv.history, cwd: cv.cwd}
+	next := *cv
+	next.files, next.cited, next.wrote = maps.Clone(cv.files), slices.Clone(cv.cited), maps.Clone(cv.wrote)
+	next.created, next.names, next.said = maps.Clone(cv.created), maps.Clone(cv.names), maps.Clone(cv.said)
+	return &next
+}
+
+// take makes next's files cv's own, and its place in the conversation too once it was read to the end.
+func (cv *conversation) take(next *conversation) {
+	whole, readAt, err, busy, usedAt := cv.whole, cv.readAt, cv.err, cv.busy, cv.usedAt
+	*cv = *next
+	cv.whole, cv.readAt, cv.err, cv.busy, cv.usedAt = whole, readAt, err, busy, usedAt
 }
 
 func emptyConversation() *conversation {
-	return &conversation{files: map[string]Artifact{}, handled: map[string]bool{}}
+	return &conversation{files: map[string]Artifact{}, wrote: map[string]Artifact{}, created: map[string]bool{}, names: map[string]bool{}, said: map[string]bool{}}
 }
 
 // artifacts are the conversation's files, newest first.
 func (cv *conversation) artifacts() []Artifact {
 	files := maps.Clone(cv.files)
 	for _, art := range cv.cited {
-		if cv.handled[path.Base(art.CanonicalPath)] {
+		if _, wrote := cv.wrote[art.ID]; wrote || cv.names[path.Base(art.CanonicalPath)] {
 			addArtifact(files, art)
 		}
 	}
+	for id, art := range cv.wrote {
+		if _, listed := files[id]; !listed && cv.created[id] && cv.speaksOf(path.Base(art.CanonicalPath)) {
+			files[id] = art
+		}
+	}
 	return sortedArtifacts(files)
+}
+
+// speaksOf reports whether a reply has the file name, also right after a word of a language without spaces.
+func (cv *conversation) speaksOf(name string) bool {
+	if cv.said[name] {
+		return true
+	}
+	for said := range cv.said {
+		if before, ok := strings.CutSuffix(said, name); ok {
+			if r, _ := utf8.DecodeLastRuneInString(before); r > unicode.MaxASCII {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// add puts what a tool call wrote or handed over in cv.
+func (cv *conversation) add(it hubSessionItem, artifact func(raw string, explicit bool) (Artifact, bool)) {
+	switch {
+	case handsOver(it.ToolName):
+		for _, p := range toolPaths(it.ToolInput) {
+			if art, ok := artifact(p, true); ok {
+				addArtifact(cv.files, art)
+			}
+		}
+	case creates(it.ToolName), changes(it.ToolName):
+		for _, p := range toolPaths(it.ToolInput) {
+			if art, ok := artifact(p, false); ok {
+				addArtifact(cv.wrote, art)
+				cv.created[art.ID] = cv.created[art.ID] || creates(it.ToolName)
+			}
+		}
+	default:
+		for _, name := range writtenNames(it.ToolName, it.ToolInput) {
+			cv.names[name] = true
+		}
+	}
+}
+
+// hear takes in a reply: a file it hands over is the conversation's own, one it only names has to be written by it too.
+func (cv *conversation) hear(text string, home HomeAliases, linked bool, artifact func(raw string, explicit bool) (Artifact, bool)) {
+	for _, name := range namesIn(text) {
+		cv.said[name] = true
+	}
+	for _, m := range ExtractDeliverablePathsForHome(text, home) {
+		given := m.Explicit || linked && m.Linked
+		if art, ok := artifact(m.Path, given); ok && given {
+			addArtifact(cv.files, art)
+		} else if ok {
+			cv.cited = append(cv.cited, art)
+		}
+	}
 }
 
 // Collector reads the files each conversation made, on demand, and keeps the conversations looked at in memory.
@@ -250,11 +326,8 @@ func (c *Collector) Lookup(id string) (Artifact, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for _, cv := range c.conversations {
-		if art, ok := cv.files[id]; ok {
-			return art, true
-		}
-		for _, art := range cv.cited {
-			if art.ID == id && cv.handled[path.Base(art.CanonicalPath)] {
+		for _, art := range cv.artifacts() {
+			if art.ID == id {
 				return art, true
 			}
 		}
@@ -298,6 +371,15 @@ func (c *Collector) Show(ctx context.Context, focus Focus, force bool) (files []
 	return files, done, err
 }
 
+// Blind reports whether focus is a Persona conversation whose tool calls the hub does not give, so that a file it wrote
+// and only spoke of is missing.
+func (c *Collector) Blind(focus Focus) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	cv := c.conversations[focus]
+	return cv != nil && cv.whole && cv.blind
+}
+
 // dropOldest forgets the conversation looked at longest ago when there are too many; c.mu is held.
 func (c *Collector) dropOldest(keep Focus) {
 	if len(c.conversations) <= conversationsMost {
@@ -325,7 +407,7 @@ func (c *Collector) read(focus Focus, cv *conversation, anew bool) {
 	if anew {
 		next = emptyConversation()
 	}
-	add := c.readMessages
+	add := c.readPersona
 	if focus.MachineID != "" {
 		add = c.readItems
 	}
@@ -334,8 +416,7 @@ func (c *Collector) read(focus Focus, cv *conversation, anew bool) {
 		if more, err = add(ctx, focus, next); err == nil {
 			c.mu.Lock()
 			if !cv.whole { // the first reading shows what it has found so far
-				part := next.fork()
-				cv.files, cv.cited, cv.handled = part.files, part.cited, part.handled
+				cv.take(next.fork())
 			}
 			c.mu.Unlock()
 		}
@@ -343,8 +424,8 @@ func (c *Collector) read(focus Focus, cv *conversation, anew bool) {
 	c.mu.Lock()
 	first := !cv.whole
 	if err == nil {
-		cv.files, cv.cited, cv.handled = next.files, next.cited, next.handled
-		cv.after, cv.history, cv.cwd, cv.whole = next.after, next.history, next.cwd, true
+		cv.take(next)
+		cv.whole = true
 	}
 	cv.err, cv.readAt = err, c.now()
 	news := first || !slices.Equal(before, cv.artifacts())
@@ -356,38 +437,74 @@ func (c *Collector) read(focus Focus, cv *conversation, anew bool) {
 	}
 }
 
-// readMessages adds the next page of a Persona conversation. Its replies talk about files Agents made all the time, so
-// only a file a reply hands over is the conversation's own: a "file:" line, or a link or picture that opens it.
-func (c *Collector) readMessages(ctx context.Context, focus Focus, cv *conversation) (more bool, err error) {
-	page, err := c.source.AssistantMessages(ctx, focus.ID, cv.after)
+// readPersona adds the next page of a Persona conversation: its words, and then what its own tools wrote. The words come
+// first each time. They follow what the user lets this extension read (personal information); once the hub keeps them
+// back, the tool calls are not asked for either.
+func (c *Collector) readPersona(ctx context.Context, focus Focus, cv *conversation) (more bool, err error) {
+	page, err := c.source.AssistantMessages(ctx, focus.ID, cv.texts)
+	if err != nil {
+		return false, err
+	}
+	var items itemsPage
+	if !cv.blind {
+		if items, err = c.personaItems(ctx, focus.ID, cv); err != nil {
+			return false, err
+		}
+	}
+	if cv.history != "" && items.History != "" && items.History != cv.history {
+		*cv = *emptyConversation()
+		return true, nil
+	}
+	machineID, machineName, home, err := c.place(ctx, cv.host)
 	if err != nil {
 		return false, err
 	}
 	for _, msg := range page.Messages {
-		cv.after = max(cv.after, msg.Seq)
-		if msg.Role != wire.AssistantRoleAssistant {
-			continue
-		}
-		for _, m := range ExtractDeliverablePathsForHome(msg.Text, c.home) {
-			if !m.Explicit && !m.Linked {
-				continue
-			}
-			if art, ok := c.artifact(m.Path, true, "", "", msg.At); ok {
-				addArtifact(cv.files, art)
-			}
+		cv.texts = max(cv.texts, msg.Seq)
+		if msg.Role == wire.AssistantRoleAssistant {
+			cv.hear(msg.Text, home, true, func(raw string, explicit bool) (Artifact, bool) {
+				return c.artifact(raw, explicit, machineID, machineName, msg.At)
+			})
 		}
 	}
-	if page.NextSeq == nil || *page.NextSeq < cv.after {
-		return false, nil
+	if page.NextSeq != nil && *page.NextSeq >= cv.texts {
+		more = *page.NextSeq > cv.texts || len(page.Messages) > 0
+		cv.texts = *page.NextSeq
 	}
-	more = *page.NextSeq > cv.after || len(page.Messages) > 0
-	cv.after = *page.NextSeq
-	return more, nil
+	moreItems := c.addItems(ctx, focus.ID, cv, items, machineID, machineName, home, false)
+	return more || moreItems, nil
 }
 
-// readItems adds the next page of an Agent session: the files it handed over, and those it named after handling them.
+// personaItems reads on in the session behind a Persona conversation. The hub does not say which computer it is on, so
+// the first time the computers are asked, the hub's own first; blind when none has it for this extension.
+func (c *Collector) personaItems(ctx context.Context, id string, cv *conversation) (itemsPage, error) {
+	if cv.host != "" {
+		page, err := c.source.SessionItems(ctx, cv.host, id, cv.after)
+		if errors.Is(err, errGone) {
+			cv.blind = true
+			return itemsPage{}, nil
+		}
+		return page, err
+	}
+	machines, err := c.source.Machines(ctx)
+	if err != nil {
+		return itemsPage{}, err
+	}
+	slices.SortStableFunc(machines, func(a, b hubMachine) int { return cmp.Compare(c.remote(a), c.remote(b)) })
+	for _, m := range machines {
+		if page, err := c.source.SessionItems(ctx, m.ID, id, 0); err == nil {
+			cv.host = m.ID
+			return page, nil
+		}
+	}
+	cv.blind = true
+	return itemsPage{}, nil
+}
+
+// readItems adds the next page of an Agent session.
 func (c *Collector) readItems(ctx context.Context, focus Focus, cv *conversation) (more bool, err error) {
-	page, err := c.source.SessionItems(ctx, focus.MachineID, focus.ID, cv.after)
+	cv.host = focus.MachineID
+	page, err := c.source.SessionItems(ctx, cv.host, focus.ID, cv.after)
 	if err != nil {
 		return false, err
 	}
@@ -395,15 +512,17 @@ func (c *Collector) readItems(ctx context.Context, focus Focus, cv *conversation
 		*cv = *emptyConversation()
 		return true, nil
 	}
-	cv.history = page.History
-	machineID, machineName, home := "", "", c.home
-	if len(page.Items) > 0 {
-		if machineID, machineName, err = c.machine(ctx, focus.MachineID); err != nil {
-			return false, err
-		}
+	machineID, machineName, home, err := c.place(ctx, cv.host)
+	if err != nil {
+		return false, err
 	}
-	if machineID != "" {
-		home = HomeAliases{}
+	return c.addItems(ctx, focus.ID, cv, page, machineID, machineName, home, true), nil
+}
+
+// addItems adds a page of a session's lines: its tool calls and, for an Agent (words), its replies.
+func (c *Collector) addItems(ctx context.Context, id string, cv *conversation, page itemsPage, machineID, machineName string, home HomeAliases, words bool) (more bool) {
+	if page.History != "" {
+		cv.history = page.History
 	}
 	start := cv.after
 	for _, it := range page.Items {
@@ -415,29 +534,36 @@ func (c *Collector) readItems(ctx context.Context, focus Focus, cv *conversation
 			continue
 		}
 		switch {
-		case it.Kind == "tool_use" && handsOver(it.ToolName):
-			for _, p := range toolPaths(it.ToolInput) {
-				if art, ok := c.artifact(c.absolute(ctx, focus, cv, p), true, machineID, machineName, it.TS); ok {
-					addArtifact(cv.files, art)
-				}
-			}
-		case it.Kind == "tool_use" && !onlyReads(it.ToolName):
-			for _, name := range fileNames(it.ToolInput) {
-				cv.handled[name] = true
-			}
-		case it.Kind == "text" && it.Role == "assistant":
-			for _, m := range ExtractDeliverablePathsForHome(it.Text, home) {
-				art, ok := c.artifact(m.Path, m.Explicit, machineID, machineName, it.TS)
-				switch {
-				case ok && m.Explicit:
-					addArtifact(cv.files, art)
-				case ok:
-					cv.cited = append(cv.cited, art)
-				}
-			}
+		case it.Kind == "tool_use":
+			cv.add(it, func(raw string, explicit bool) (Artifact, bool) {
+				return c.artifact(c.absolute(ctx, id, cv, raw), explicit, machineID, machineName, it.TS)
+			})
+		case words && it.Kind == "text" && it.Role == "assistant":
+			cv.hear(it.Text, home, false, func(raw string, explicit bool) (Artifact, bool) {
+				return c.artifact(raw, explicit, machineID, machineName, it.TS)
+			})
 		}
 	}
-	return page.MoreAfter && cv.after > start, nil
+	return page.MoreAfter && cv.after > start
+}
+
+// remote is 0 for the hub's own computer.
+func (c *Collector) remote(m hubMachine) int {
+	if strings.EqualFold(m.Kind, "local") || c.localHostname != "" && strings.EqualFold(m.Hostname, c.localHostname) {
+		return 0
+	}
+	return 1
+}
+
+// place tells what a file on computer id is recorded with; all of it is the hub's own computer's when id is "".
+func (c *Collector) place(ctx context.Context, id string) (machineID, name string, home HomeAliases, err error) {
+	if id == "" {
+		return "", "", c.home, nil
+	}
+	if machineID, name, err = c.machine(ctx, id); err != nil || machineID == "" {
+		return "", "", c.home, err
+	}
+	return machineID, name, HomeAliases{}, nil
 }
 
 // machine tells a computer's ID and name for a file on it; both are "" on the hub's own computer.
@@ -450,7 +576,7 @@ func (c *Collector) machine(ctx context.Context, id string) (machineID, name str
 		if m.ID != id {
 			continue
 		}
-		if strings.EqualFold(m.Kind, "local") || c.localHostname != "" && strings.EqualFold(m.Hostname, c.localHostname) {
+		if c.remote(m) == 0 {
 			return "", "", nil
 		}
 		if name = strings.TrimSpace(m.Name); name != "" {
@@ -478,65 +604,17 @@ func (c *Collector) artifact(raw string, explicit bool, machineID, machineName s
 }
 
 // absolute completes a path a tool was given relative to the session's folder.
-func (c *Collector) absolute(ctx context.Context, focus Focus, cv *conversation, p string) string {
+func (c *Collector) absolute(ctx context.Context, id string, cv *conversation, p string) string {
 	if strings.HasPrefix(p, "/") || strings.HasPrefix(p, "~/") {
 		return p
 	}
 	if cv.cwd == "" {
-		cv.cwd, _ = c.source.SessionCwd(ctx, focus.MachineID, focus.ID)
+		cv.cwd, _ = c.source.SessionCwd(ctx, cv.host, id)
 	}
 	if cv.cwd == "" {
 		return ""
 	}
 	return filepath.Join(cv.cwd, p)
-}
-
-var reFileName = regexp.MustCompile(`[^\s"'\\/=<>|;&(){}\[\],:` + "`" + `]+\.[A-Za-z0-9]{1,8}`)
-
-// fileNames are the names of possible deliverables anywhere in a tool's input.
-func fileNames(raw json.RawMessage) (names []string) {
-	var in any
-	if json.Unmarshal(raw, &in) != nil {
-		return nil
-	}
-	var walk func(any)
-	walk = func(v any) {
-		switch v := v.(type) {
-		case string:
-			for _, name := range reFileName.FindAllString(v, -1) {
-				if ext := DeliverableExt("/" + name); deliverableExts[ext] != "" || ext == ".gz" || ext == ".tar.gz" {
-					names = append(names, name)
-				}
-			}
-		case []any:
-			for _, one := range v {
-				walk(one)
-			}
-		case map[string]any:
-			for _, one := range v {
-				walk(one)
-			}
-		}
-	}
-	walk(in)
-	return names
-}
-
-// handsOver reports a tool whose only purpose is to give the user a file.
-func handsOver(tool string) bool {
-	switch strings.ToLower(strings.TrimSpace(tool)) {
-	case "senduserfile", "send_user_file", "artifact", "create_artifact":
-		return true
-	}
-	return false
-}
-
-func onlyReads(tool string) bool {
-	switch strings.ToLower(strings.TrimSpace(tool)) {
-	case "read", "read_file", "view", "view_file", "view_image", "grep", "glob", "ls", "list_dir", "grep_search":
-		return true
-	}
-	return false
 }
 
 func toolPaths(raw json.RawMessage) (paths []string) {

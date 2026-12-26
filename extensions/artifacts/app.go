@@ -203,6 +203,9 @@ func (a *App) renderView(ctx context.Context, r *ext.UIRequest, st pageState, fo
 	}
 
 	v := a.renderListView(t, now, files, prefs, st)
+	if a.Collector.Blind(focus) {
+		v.Sections = append(v.Sections, wire.Section{Key: "blind", Items: []wire.Component{{Type: wire.ComponentText, Text: t.onlyHandedOver, Style: "caption"}}})
+	}
 	if !done {
 		// Files already found stay; an empty list says it is still looking.
 		loading := wire.Section{Key: "reading", Items: []wire.Component{{Type: wire.ComponentLoading, Text: t.reading}}}
@@ -546,10 +549,7 @@ func (a *App) renderDetailView(t *texts, now time.Time, prefs Prefs, st pageStat
 	var bodyItems []wire.Component
 	switch preview.Kind {
 	case PreviewMarkdown:
-		bodyItems = append(bodyItems, wire.Component{
-			Type: wire.ComponentMarkdown,
-			Text: preview.Markdown,
-		})
+		bodyItems = append(bodyItems, markdownBody(preview.Markdown)...)
 		if preview.Truncated {
 			bodyItems = append(bodyItems, wire.Component{
 				Type:  wire.ComponentText,

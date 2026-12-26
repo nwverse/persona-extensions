@@ -70,6 +70,7 @@ type fakeHubSource struct {
 	msgs     map[string][]wire.AssistantMessage
 	pageSize int
 	failure  error
+	asked    []string // sessions whose lines were given
 	calls    atomic.Int32
 }
 
@@ -97,6 +98,10 @@ func (f *fakeHubSource) SessionItems(_ context.Context, mid, sid string, after i
 	if f.failure != nil {
 		return itemsPage{}, f.failure
 	}
+	if _, ok := f.items[mid+"/"+sid]; !ok {
+		return itemsPage{}, errGone
+	}
+	f.asked = append(f.asked, sid)
 	items, more := pageAfter(f.items[mid+"/"+sid], after, f.pageSize, func(it hubSessionItem) int { return it.Seq })
 	return itemsPage{Items: items, MoreAfter: more, History: f.history}, nil
 }
