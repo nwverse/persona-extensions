@@ -73,6 +73,9 @@ type node struct {
 	agyConfigured   []string
 	codexConfigured []string
 	traexConfigured []string
+	// codexBin is the version-independent entry used in Codex/TRAE commands (see stable.go); empty when the layout
+	// does not allow one, in which case the versioned n.bin path is used.
+	codexBin string
 	// codexStates is the latest reconciliation's Codex/TRAE states that had a concrete cleanup path.
 	// Rebuilding n.dirs drops every state, so a directory removed from the configuration would otherwise leave
 	// its group behind forever; the next pass diffs this snapshot against the current configuration. The hub
@@ -183,6 +186,9 @@ func (n *node) init(ctx context.Context, in *ext.Init, _ *ext.Hub) (map[string]a
 		}
 		n.bin = bin
 	}
+	// Prepare the stable entry before reconciliation writes any Codex/TRAE command, so a first install already
+	// uses the version-independent path. A failure keeps the versioned path and logs, never blocks startup.
+	n.codexBin = n.ensureStableEntry()
 	n.matcher = matcherFor(c.AssistantWrites)
 	n.agyMatcher = agyMatcherFor(c.AssistantWrites)
 	opts, err := json.Marshal(options{AllowDestructive: c.AllowDestructive, AssistantWrites: c.AssistantWrites, AssistantWriteDirs: c.AssistantDirs})
@@ -518,7 +524,7 @@ func (n *node) installCodex(dirs []string, harness string, claimedHooks map[stri
 			s.settingsPath = hooksPath
 			if n.hookProblem != "" {
 				n.disableHook(&s)
-			} else if _, err := installHookWith(s.settingsPath, codexHookMatcher, codexHookCommand(n.bin, harness, abs, n.data)); err != nil {
+			} else if _, err := installHookWith(s.settingsPath, codexHookMatcher, codexHookCommand(cmp.Or(n.codexBin, n.bin), harness, abs, n.data)); err != nil {
 				s.Error = sanitizeDirError(err)
 			} else {
 				s.Installed = true
