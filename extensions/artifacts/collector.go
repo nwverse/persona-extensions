@@ -25,12 +25,9 @@ import (
 )
 
 const (
-	messagesPerPage = 500
-	// A reading stops after this many pages; the rest is read on from there the next time.
-	pagesMost = 60
-
 	readingMost        = 5 * time.Minute
-	firstWaitMost      = 3 * time.Second
+	firstWaitMost      = 1700 * time.Millisecond
+	progressEvery      = time.Second
 	conversationsMost  = 64 // kept in memory
 	defaultCacheTTL    = 45 * time.Second
 	closedTTL          = 10 * time.Second // the hub also keeps a conversation back while it looks through its latest turn
@@ -47,6 +44,9 @@ type hubMachine struct {
 // errGone is a conversation the hub does not have, or does not let this extension read: it says the same of both. What
 // was made in it is unknown, which is not the same as nothing.
 var errGone = errors.New("not on the hub, or not for this extension")
+
+// errAnew is a session whose lines have other numbers than when it was read last: it has to be read from the start.
+var errAnew = errors.New("the session has another history")
 
 type hubSessionItem struct {
 	Seq       int             `json:"seq"`
@@ -76,7 +76,10 @@ type hubSource interface {
 	Machines(ctx context.Context) ([]hubMachine, error)
 	SessionCwd(ctx context.Context, machineID, sessionID string) (string, error)
 	SessionItems(ctx context.Context, machineID, sessionID string, after int) (itemsPage, error)
-	AssistantMessages(ctx context.Context, convID string, after int) (wire.AssistantMessagesResult, error)
+	// SessionEnd is the number of a session's last line.
+	SessionEnd(ctx context.Context, machineID, sessionID string) (int, error)
+	// MayRead asks for a word of a Persona conversation after a line; errGone when the hub keeps it back.
+	MayRead(ctx context.Context, convID string, after int) error
 }
 
 // realHubSource talks to the hub over stdio RPC (assistant.read) and the scoped HTTP API (agents.read, machines.read).
@@ -154,19 +157,25 @@ func (s *realHubSource) SessionItems(ctx context.Context, machineID, sessionID s
 	return page, err
 }
 
-func (s *realHubSource) AssistantMessages(ctx context.Context, convID string, after int) (wire.AssistantMessagesResult, error) {
+func (s *realHubSource) SessionEnd(ctx context.Context, machineID, sessionID string) (last int, err error) {
+	var page itemsPage
+	err = s.getJSON(ctx, fmt.Sprintf("/api/v1/sessions/%s/%s/items?limit=1&lazy_images=1", url.PathEscape(machineID), url.PathEscape(sessionID)), &page)
+	for _, it := range page.Items {
+		last = max(last, it.Seq)
+	}
+	return last, err
+}
+
+func (s *realHubSource) MayRead(ctx context.Context, convID string, after int) error {
 	if s == nil || s.hub == nil {
-		return wire.AssistantMessagesResult{}, errors.New("hub RPC not configured")
+		return errors.New("hub RPC not configured")
 	}
-	res, err := s.hub.AssistantMessages(ctx, wire.AssistantMessagesParams{ID: convID, AfterSeq: &after, Limit: messagesPerPage})
-	if err != nil {
-		var coded *ext.Error
-		if errors.As(err, &coded) && coded.Code == "not_found" {
-			err = errGone
-		}
-		return wire.AssistantMessagesResult{}, err
+	_, err := s.hub.AssistantMessages(ctx, wire.AssistantMessagesParams{ID: convID, AfterSeq: &after, Limit: 1})
+	var coded *ext.Error
+	if errors.As(err, &coded) && coded.Code == "not_found" {
+		return errGone
 	}
-	return res, nil
+	return err
 }
 
 // Focus is the one conversation the panel is shown beside: a Persona conversation, or an Agent session.
@@ -196,15 +205,16 @@ type conversation struct {
 	local   bool   // its files are on the hub's own computer
 	host    string // the computer the session is on
 	after   int    // the last line read
-	texts   int    // of a Persona conversation, the last line read of its words (assistant.messages)
 	history string // itemsPage.History
 	cwd     string
-	blind   bool // the hub gives this conversation's words but not its tool calls
+	blind   bool // the hub gives this conversation's words but not the session behind it
 
 	whole  bool // read to its end at least once
 	readAt time.Time
 	err    error
 	busy   chan struct{} // closed when the reading under way ends
+	began  time.Time     // when that reading began, by the real clock
+	seen   float64       // how much of the conversation the first reading has been through, 0 to 1
 	usedAt time.Time
 }
 
@@ -221,9 +231,9 @@ func (cv *conversation) fork() *conversation {
 
 // take makes next's files cv's own, and its place in the conversation too once it was read to the end.
 func (cv *conversation) take(next *conversation) {
-	whole, readAt, err, busy, usedAt := cv.whole, cv.readAt, cv.err, cv.busy, cv.usedAt
+	was := *cv
 	*cv = *next
-	cv.whole, cv.readAt, cv.err, cv.busy, cv.usedAt = whole, readAt, err, busy, usedAt
+	cv.whole, cv.readAt, cv.err, cv.busy, cv.began, cv.usedAt = was.whole, was.readAt, was.err, was.busy, was.began, was.usedAt
 }
 
 func emptyConversation() *conversation {
@@ -352,9 +362,9 @@ type Collector struct {
 	localHostname string
 	now           func() time.Time
 	cacheTTL      time.Duration
-	// firstWait is how long a page waits for a conversation nothing is known of.
+	// firstWait is how long pages wait for a conversation nothing is known of, from when its reading begins.
 	firstWait time.Duration
-	// changed is told once a reading found something the page may not show yet.
+	// changed is told when a reading found something the page may not show yet, or a first one got further.
 	changed func()
 
 	mu            sync.Mutex
@@ -410,15 +420,15 @@ func (c *Collector) Show(ctx context.Context, focus Focus, force bool) (files []
 	}
 	cv.usedAt = c.now()
 	if cv.busy == nil && (force || cv.readAt.IsZero() || c.now().Sub(cv.readAt) >= c.cacheTTL || errors.Is(cv.err, errGone) && c.now().Sub(cv.readAt) >= closedTTL) {
-		cv.busy = make(chan struct{})
+		cv.busy, cv.began = make(chan struct{}), time.Now()
 		go c.read(focus, cv, force)
 	}
-	busy, wait := cv.busy, force || !cv.whole
+	busy, wait, until := cv.busy, force || !cv.whole, cv.began.Add(c.firstWait)
 	c.mu.Unlock()
 	if busy != nil && wait {
 		select {
 		case <-busy:
-		case <-time.After(c.firstWait):
+		case <-time.After(time.Until(until)):
 		case <-ctx.Done():
 		}
 	}
@@ -443,6 +453,16 @@ func (c *Collector) Blind(focus Focus) bool {
 	defer c.mu.Unlock()
 	cv := c.conversations[focus]
 	return cv != nil && cv.whole && cv.blind
+}
+
+// Seen is how much of a conversation its first reading has been through, 0 to 1.
+func (c *Collector) Seen(focus Focus) float64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if cv := c.conversations[focus]; cv != nil {
+		return cv.seen
+	}
+	return 0
 }
 
 // dropOldest forgets the conversation looked at longest ago when there are too many; c.mu is held.
@@ -472,19 +492,25 @@ func (c *Collector) read(focus Focus, cv *conversation, anew bool) {
 	if anew {
 		next = emptyConversation()
 	}
-	add := c.readPersona
-	if focus.MachineID != "" {
-		add = c.readItems
-	}
-	var err error
-	for more, pages := true, 0; more && err == nil && pages < pagesMost; pages++ {
-		if more, err = add(ctx, focus, next); err == nil {
-			c.mu.Lock()
-			if !cv.whole { // the first reading shows what it has found so far
-				cv.take(next.fork())
-			}
-			c.mu.Unlock()
+	told := time.Now()
+	show := func(found *conversation) { // the first reading shows what it has found so far
+		c.mu.Lock()
+		showing := !cv.whole
+		if showing {
+			found.seen = max(found.seen, cv.seen)
+			cv.take(found.fork())
+			cv.after = 0 // lines may be missing in between: when this reading fails, the next one starts over
 		}
+		c.mu.Unlock()
+		if showing && c.changed != nil && time.Since(told) >= progressEvery && time.Since(cv.began) >= c.firstWait {
+			told = time.Now()
+			go c.changed()
+		}
+	}
+	err := c.readOn(ctx, focus, next, show)
+	for tries := 0; errors.Is(err, errAnew) && tries < 3; tries++ {
+		next = emptyConversation()
+		err = c.readOn(ctx, focus, next, show)
 	}
 	c.mu.Lock()
 	first := !cv.whole
@@ -502,94 +528,91 @@ func (c *Collector) read(focus Focus, cv *conversation, anew bool) {
 	}
 }
 
-// readPersona adds the next page of a Persona conversation: its words, and then what its own tools wrote. The words come
-// first each time. They follow what the user lets this extension read (personal information); once the hub keeps them
-// back, the tool calls are not asked for either.
-func (c *Collector) readPersona(ctx context.Context, focus Focus, cv *conversation) (more bool, err error) {
-	page, err := c.source.AssistantMessages(ctx, focus.ID, cv.texts)
-	if err != nil {
-		return false, err
+// readOn reads a conversation on to its end. When much is unread, several pages are read at a time, and show is given
+// what they have as they come: that may lack a file until the lines before it are known, but never has one too many.
+//
+// A Persona conversation follows what the user lets this extension read (personal information), which the hub tells by
+// giving its words or not: it is asked for them first each time, and once it keeps them back, the session behind the
+// conversation is not read either. That session has the same words, so they are not all asked for twice.
+func (c *Collector) readOn(ctx context.Context, focus Focus, cv *conversation, show func(found *conversation)) error {
+	persona, last := focus.MachineID == "", 0
+	if persona {
+		if err := c.source.MayRead(ctx, focus.ID, cv.after); err != nil {
+			return err
+		}
+	} else {
+		cv.host = focus.MachineID
 	}
-	var items itemsPage
-	if !cv.blind {
-		if items, err = c.personaItems(ctx, focus.ID, cv); err != nil {
-			return false, err
+	switch {
+	case cv.host == "":
+		var err error
+		if last, err = c.findSession(ctx, focus.ID, cv); err != nil {
+			return err
+		}
+	case cv.after == 0:
+		last, _ = c.source.SessionEnd(ctx, cv.host, focus.ID) // only to read faster
+	}
+	if cv.blind {
+		return nil
+	}
+	at, err := c.place(ctx, cv.host)
+	if err != nil {
+		return err
+	}
+	cv.local = at.machineID == ""
+	if persona {
+		cv.id, cv.shell = focus.ID, cmp.Or(cv.shell, &ownShell{})
+		if cv.shell.home == "" {
+			cv.shell.home, _ = c.source.SessionCwd(ctx, cv.host, focus.ID) // without it, only whole paths are known
 		}
 	}
-	if cv.history != "" && items.History != "" && items.History != cv.history {
-		*cv = *emptyConversation()
-		return true, nil
-	}
-	machineID, machineName, home, err := c.place(ctx, cv.host)
-	if err != nil {
-		return false, err
-	}
-	cv.local = machineID == ""
-	if cv.id, cv.shell = focus.ID, cmp.Or(cv.shell, &ownShell{}); cv.shell.home == "" && cv.host != "" {
-		cv.shell.home, _ = c.source.SessionCwd(ctx, cv.host, focus.ID) // without it, only whole paths are known
-	}
-	for _, msg := range page.Messages {
-		cv.texts = max(cv.texts, msg.Seq)
-		if msg.Role == wire.AssistantRoleAssistant {
-			cv.hear(msg.Text, home, func(raw string, explicit bool) (Artifact, bool) {
-				return c.artifact(raw, explicit, machineID, machineName, msg.At)
-			})
+	found := cv.fork()
+	err = readPages(ctx, cv.after, last, func(ctx context.Context, after int) (page[itemsPage], error) {
+		got, err := c.source.SessionItems(ctx, cv.host, focus.ID, after)
+		out := page[itemsPage]{body: got, more: got.MoreAfter, upto: after}
+		for _, it := range got.Items {
+			out.upto = max(out.upto, it.Seq)
 		}
+		return out, err
+	}, func(got itemsPage, left int) {
+		if last > 0 { // the first reading
+			found.after, found.seen = 0, 1-float64(left)/float64(max(left, last))
+			c.addItems(ctx, focus.ID, found, got, at)
+			show(found)
+		}
+	}, func(got itemsPage) error {
+		if cv.history != "" && got.History != "" && got.History != cv.history {
+			return errAnew
+		}
+		c.addItems(ctx, focus.ID, cv, got, at)
+		return nil
+	})
+	if persona && errors.Is(err, errGone) {
+		cv.blind, err = true, nil
 	}
-	if page.NextSeq != nil && *page.NextSeq >= cv.texts {
-		more = *page.NextSeq > cv.texts || len(page.Messages) > 0
-		cv.texts = *page.NextSeq
-	}
-	moreItems := c.addItems(ctx, focus.ID, cv, items, machineID, machineName, home, false)
-	return more || moreItems, nil
+	return err
 }
 
-// personaItems reads on in the session behind a Persona conversation. The hub does not say which computer it is on, so
-// the first time the computers are asked, the hub's own first; blind when none has it for this extension.
-func (c *Collector) personaItems(ctx context.Context, id string, cv *conversation) (itemsPage, error) {
-	if cv.host != "" {
-		page, err := c.source.SessionItems(ctx, cv.host, id, cv.after)
-		if errors.Is(err, errGone) {
-			cv.blind = true
-			return itemsPage{}, nil
-		}
-		return page, err
-	}
+// findSession finds the session behind a Persona conversation, and its last line. The hub does not say which computer
+// it is on, so the computers are asked, the hub's own first; blind when none has it for this extension.
+func (c *Collector) findSession(ctx context.Context, id string, cv *conversation) (last int, err error) {
 	machines, err := c.source.Machines(ctx)
 	if err != nil {
-		return itemsPage{}, err
+		return 0, err
 	}
 	slices.SortStableFunc(machines, func(a, b hubMachine) int { return cmp.Compare(c.remote(a), c.remote(b)) })
 	for _, m := range machines {
-		if page, err := c.source.SessionItems(ctx, m.ID, id, 0); err == nil {
+		if last, err := c.source.SessionEnd(ctx, m.ID, id); err == nil {
 			cv.host = m.ID
-			return page, nil
+			return last, nil
 		}
 	}
 	cv.blind = true
-	return itemsPage{}, nil
+	return 0, nil
 }
 
-// readItems adds the next page of an Agent session.
-func (c *Collector) readItems(ctx context.Context, focus Focus, cv *conversation) (more bool, err error) {
-	cv.host = focus.MachineID
-	page, err := c.source.SessionItems(ctx, cv.host, focus.ID, cv.after)
-	if err != nil {
-		return false, err
-	}
-	if cv.history != "" && page.History != "" && page.History != cv.history {
-		*cv = *emptyConversation()
-		return true, nil
-	}
-	machineID, machineName, home, err := c.place(ctx, cv.host)
-	if err != nil {
-		return false, err
-	}
-	return c.addItems(ctx, focus.ID, cv, page, machineID, machineName, home, true), nil
-}
-
-// addItems adds a page of a session's lines: its tool calls and, for an Agent (words), its replies.
-func (c *Collector) addItems(ctx context.Context, id string, cv *conversation, page itemsPage, machineID, machineName string, home HomeAliases, words bool) (more bool) {
+// addItems adds a page of a session's lines: its tool calls and its replies.
+func (c *Collector) addItems(ctx context.Context, id string, cv *conversation, page itemsPage, at place) {
 	if page.History != "" {
 		cv.history = page.History
 	}
@@ -612,15 +635,18 @@ func (c *Collector) addItems(ctx context.Context, id string, cv *conversation, p
 			}
 		case it.Kind == "tool_use":
 			cv.add(it, func(raw string, explicit bool) (Artifact, bool) {
-				return c.artifact(c.absolute(ctx, id, cv, raw), explicit, machineID, machineName, it.TS)
+				return c.artifact(c.absolute(ctx, id, cv, raw), explicit, at.machineID, at.name, it.TS)
 			})
-		case words && it.Kind == "text" && it.Role == "assistant":
-			cv.hear(it.Text, home, func(raw string, explicit bool) (Artifact, bool) {
-				return c.artifact(raw, explicit, machineID, machineName, it.TS)
+		case it.Kind == "text" && it.Role == "assistant":
+			text := it.Text
+			if cv.shell != nil {
+				text = wire.AssistantCardText(text) // as the hub gives the words of a Persona conversation
+			}
+			cv.hear(text, at.home, func(raw string, explicit bool) (Artifact, bool) {
+				return c.artifact(raw, explicit, at.machineID, at.name, it.TS)
 			})
 		}
 	}
-	return page.MoreAfter && cv.after > start
 }
 
 // remote is 0 for the hub's own computer.
@@ -631,15 +657,22 @@ func (c *Collector) remote(m hubMachine) int {
 	return 1
 }
 
-// place tells what a file on computer id is recorded with; all of it is the hub's own computer's when id is "".
-func (c *Collector) place(ctx context.Context, id string) (machineID, name string, home HomeAliases, err error) {
+// place is what the files on one computer are recorded with; machineID and name are "" on the hub's own computer.
+type place struct {
+	machineID, name string
+	home            HomeAliases
+}
+
+// place tells it for computer id; all of it is the hub's own computer's when id is "".
+func (c *Collector) place(ctx context.Context, id string) (at place, err error) {
+	at.home = c.home
 	if id == "" {
-		return "", "", c.home, nil
+		return at, nil
 	}
-	if machineID, name, err = c.machine(ctx, id); err != nil || machineID == "" {
-		return "", "", c.home, err
+	if at.machineID, at.name, err = c.machine(ctx, id); err == nil && at.machineID != "" {
+		at.home = HomeAliases{}
 	}
-	return machineID, name, HomeAliases{}, nil
+	return at, err
 }
 
 // machine tells a computer's ID and name for a file on it; both are "" on the hub's own computer.

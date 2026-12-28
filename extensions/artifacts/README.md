@@ -53,17 +53,17 @@ Every requested permission is read-only (plus the extension's own preference and
 
 | Permission | Scope / Key | Why it is needed |
 | --- | --- | --- |
-| `assistant.read` | Hub RPC | Read the replies of the Persona conversation beside the panel, and learn whether you let this extension read it. |
-| `agents.read` | Hub HTTP | Read the Agent session beside the panel, and be told when it ends. For a Persona conversation, find the files its own tool calls wrote. |
+| `assistant.read` | Hub RPC | Learn whether you let this extension read the Persona conversation beside the panel. |
+| `agents.read` | Hub HTTP | Read the Agent session beside the panel, and be told when it ends. For a Persona conversation, read its replies and find the files its own tool calls wrote. |
 | `machines.read` | Hub HTTP | Tell files on the hub's computer from files on other computers, and name those. |
 | `storage` | Key `prefs` | Keep pins and removed files. |
 
 ## How it reads
 
-- Only the conversation beside the panel is read, and only while the panel is open. The first time it is read from its first line to its last, 500 lines a page; after that, only what is new. Up to 64 conversations stay in memory, and nothing about files is stored.
-- For a Persona conversation the words are read first, every time. When Persona keeps them from this extension, its tool calls are not asked for either.
+- Only the conversation beside the panel is read, and only while the panel is open. The first time it is read from its first line to its last, 500 lines a page and up to 8 pages at the same time; after that, only what is new. Up to 64 conversations stay in memory, and nothing about files is stored.
+- For a Persona conversation the hub is asked for its words first, every time. When Persona keeps them from this extension, nothing else of the conversation is asked for.
 - A conversation is read again after 45 seconds at the earliest, or when the Agent session ends. **Refresh** reads it from the start, so files of messages that were taken back go away.
-- What is known shows at once. A conversation nothing is known of waits up to 3 seconds, then says it is still looking and fills in as it reads.
+- What is known shows at once. A conversation nothing is known of waits up to 1.7 seconds. Then the panel shows the files found so far and how much of the conversation has been read, and fills in as it reads.
 
 ## Unified path policy and local preview security
 

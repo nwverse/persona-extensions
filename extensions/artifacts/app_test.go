@@ -1,11 +1,13 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -70,7 +72,8 @@ type fakeHubSource struct {
 	msgs     map[string][]wire.AssistantMessage
 	pageSize int
 	failure  error
-	wroteAll string   // the computer where every file a Persona conversation hands over was written by it
+	wroteAll string // the computer where every file a Persona conversation hands over was written by it
+	mu       sync.Mutex
 	asked    []string // sessions whose lines were given
 	calls    atomic.Int32
 }
@@ -80,7 +83,7 @@ func pageAfter[T any](all []T, after, size int, seq func(T) int) (page []T, more
 		if seq(one) <= after {
 			continue
 		}
-		if size > 0 && len(page) == size {
+		if size > 0 && len(page) >= size && seq(page[len(page)-1]) != seq(one) { // the hub never splits a line
 			return page, true
 		}
 		page = append(page, one)
@@ -116,26 +119,37 @@ func (f *fakeHubSource) SessionItems(_ context.Context, mid, sid string, after i
 	if !ok {
 		return itemsPage{}, errGone
 	}
+	for _, msg := range f.msgs[sid] { // the session behind a Persona conversation has its words too
+		lines = append(slices.Clip(lines), hubSessionItem{Seq: msg.Seq, TS: msg.At, Kind: "text", Role: string(msg.Role), Text: msg.Text})
+	}
+	slices.SortStableFunc(lines, func(a, b hubSessionItem) int { return cmp.Compare(a.Seq, b.Seq) })
+	f.mu.Lock()
 	f.asked = append(f.asked, sid)
+	f.mu.Unlock()
 	items, more := pageAfter(lines, after, f.pageSize, func(it hubSessionItem) int { return it.Seq })
 	return itemsPage{Items: items, MoreAfter: more, History: f.history}, nil
 }
 
-func (f *fakeHubSource) AssistantMessages(_ context.Context, id string, after int) (out wire.AssistantMessagesResult, err error) {
+func (f *fakeHubSource) SessionEnd(_ context.Context, mid, sid string) (last int, err error) {
+	lines, ok := f.items[mid+"/"+sid]
+	if !ok && mid != f.wroteAll && f.failure == nil {
+		return 0, errGone
+	}
+	for _, it := range lines {
+		last = max(last, it.Seq)
+	}
+	for _, msg := range f.msgs[sid] {
+		last = max(last, msg.Seq)
+	}
+	return last, f.failure
+}
+
+func (f *fakeHubSource) MayRead(_ context.Context, id string, _ int) error {
 	f.calls.Add(1)
-	if f.failure != nil {
-		return out, f.failure
+	if _, ok := f.msgs[id]; !ok && f.failure == nil {
+		return errGone
 	}
-	msgs, ok := f.msgs[id]
-	if !ok {
-		return out, errGone
-	}
-	var more bool
-	if out.Messages, more = pageAfter(msgs, after, f.pageSize, func(m wire.AssistantMessage) int { return m.Seq }); more {
-		next := out.Messages[len(out.Messages)-1].Seq
-		out.NextSeq = &next
-	}
-	return out, nil
+	return f.failure
 }
 
 var tripChat = &wire.UIConversation{Kind: wire.UIConversationKindAssistant, ID: "conv"}

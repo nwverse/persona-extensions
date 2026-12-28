@@ -12,22 +12,22 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
-// slowSource answers a page of messages only when let go.
+// slowSource answers a page only when let go.
 type slowSource struct {
 	*fakeHubSource
 	gate chan struct{}
 }
 
-func (s *slowSource) AssistantMessages(ctx context.Context, id string, after int) (wire.AssistantMessagesResult, error) {
+func (s *slowSource) SessionItems(ctx context.Context, mid, sid string, after int) (itemsPage, error) {
 	<-s.gate
-	return s.fakeHubSource.AssistantMessages(ctx, id, after)
+	return s.fakeHubSource.SessionItems(ctx, mid, sid, after)
 }
 
 // A conversation is read to its end, past the first page; then only what is new is read, what is known shows at once,
 // and the page is told when there is more.
 func TestConversationIsReadToItsEndThenOnlyOn(t *testing.T) {
 	now := time.Date(2026, 12, 25, 14, 0, 0, 0, time.UTC)
-	src := &slowSource{fakeHubSource: &fakeHubSource{pageSize: 10, wroteAll: "hub", msgs: map[string][]wire.AssistantMessage{}}, gate: make(chan struct{}, 99)}
+	src := &slowSource{fakeHubSource: &fakeHubSource{pageSize: 20, wroteAll: "hub", msgs: map[string][]wire.AssistantMessage{}}, gate: make(chan struct{}, 99)}
 	add := func(n int) {
 		for range n {
 			i := len(src.msgs["conv"]) + 1
@@ -63,7 +63,7 @@ func TestConversationIsReadToItsEndThenOnlyOn(t *testing.T) {
 	src.gate <- struct{}{}
 	<-changed
 	if n, _ := show(); n != 36 || src.calls.Load() != 2 {
-		t.Fatalf("read on: %d files in %d requests, want 36 in 2 (words, tool calls)", n, src.calls.Load())
+		t.Fatalf("read on: %d files in %d requests, want 36 in 2 (may it be read, its lines)", n, src.calls.Load())
 	}
 	show()
 	if src.calls.Load() != 2 {

@@ -211,7 +211,7 @@ func (a *App) renderView(ctx context.Context, r *ext.UIRequest, st pageState, fo
 	v := a.renderListView(t, now, files, prefs, st)
 	if !done {
 		// Files already found stay; an empty list says it is still looking.
-		loading := wire.Section{Key: "reading", Items: []wire.Component{{Type: wire.ComponentLoading, Text: t.reading}}}
+		loading := wire.Section{Key: "reading", Items: []wire.Component{readingRow(t, a.Collector.Seen(focus))}}
 		if len(files) == 0 {
 			v.Sections = []wire.Section{loading}
 		} else {
@@ -219,6 +219,16 @@ func (a *App) renderView(ctx context.Context, r *ext.UIRequest, st pageState, fo
 		}
 	}
 	return v
+}
+
+// readingRow says that a conversation is being read for the first time, and how far that is once anything was read.
+func readingRow(t *texts, seen float64) wire.Component {
+	percent := int(seen * 100)
+	if percent < 1 {
+		return wire.Component{Type: wire.ComponentLoading, Text: t.reading}
+	}
+	seen = float64(percent) / 100
+	return wire.Component{Type: wire.ComponentProgress, Key: "reading", Label: t.reading, Detail: fmt.Sprintf("%d%%", percent), Ratio: &seen}
 }
 
 func (a *App) emptyErrorView(t *texts, st pageState) *wire.View {
