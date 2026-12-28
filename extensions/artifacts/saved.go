@@ -26,7 +26,8 @@ const (
 	savedBytes    = 2 << 20 // a conversation that takes more is read from its start each time
 	savedFor      = 30 * 24 * time.Hour
 	savedFolder   = "conversations"
-	readAnewAfter = 24 * time.Hour // since it was read from the start: files of messages taken back go
+	savedWaitMore = 3 * time.Second // a page waits so much longer for a list that was kept
+	readAnewAfter = 24 * time.Hour  // since it was read from the start: files of messages taken back go
 )
 
 type savedFile struct {
@@ -87,6 +88,14 @@ func (s savedStore) load(focus Focus) *savedConversation {
 		return nil
 	}
 	return &saved
+}
+
+func (s savedStore) has(focus Focus) bool {
+	if s.dir == "" {
+		return false
+	}
+	_, err := os.Stat(s.file(focus))
+	return err == nil
 }
 
 func (s savedStore) drop(focus Focus) {

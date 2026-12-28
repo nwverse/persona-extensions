@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 type keptSource struct {
 	*fakeHubSource
 	mu      sync.Mutex
+	gone    atomic.Bool // the hub does not give the conversation any more
 	from    []int
 	gate    chan struct{}
 	breakAt int // a page after this line fails
@@ -28,6 +30,9 @@ type keptSource struct {
 func (s *keptSource) MayRead(ctx context.Context, id string, after int) error {
 	if s.gate != nil {
 		<-s.gate
+	}
+	if s.gone.Load() {
+		return errGone
 	}
 	return s.fakeHubSource.MayRead(ctx, id, after)
 }
@@ -122,9 +127,9 @@ func TestListIsKeptOverARestart(t *testing.T) {
 		list(start(w), persona)
 		w.gate = make(chan struct{})
 		c := start(w)
-		c.firstWait = 50 * time.Millisecond
+		c.firstWait = 50*time.Millisecond - savedWaitMore
 		expect(t, "not answered yet", list(c, persona), "")
-		delete(w.msgs, "chat")
+		w.gone.Store(true)
 		close(w.gate)
 		c.firstWait = time.Second
 		for until := time.Now().Add(5 * time.Second); time.Now().Before(until); time.Sleep(5 * time.Millisecond) {

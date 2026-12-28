@@ -435,6 +435,9 @@ func (c *Collector) Show(ctx context.Context, focus Focus, force bool) (files []
 	}
 	busy, wait, until := cv.busy, force || !cv.whole, cv.began.Add(c.firstWait)
 	c.mu.Unlock()
+	if wait && c.saved.has(focus) {
+		until = until.Add(savedWaitMore) // the whole list is about to come
+	}
 	if busy != nil && wait {
 		select {
 		case <-busy:
@@ -591,6 +594,27 @@ func (c *Collector) readOn(ctx context.Context, focus Focus, cv *conversation, s
 	if cv.host == "" && saved != nil {
 		cv.host = saved.Host
 	}
+	if !persona {
+		cv.host = focus.MachineID
+	}
+	// How long the session is, its folder and whether it was archived: asked for meanwhile, since each can take a while.
+	var info sessionInfo
+	var infoErr error
+	asked := make(chan struct{})
+	if first && cv.host != "" {
+		go func(host string) {
+			defer close(asked)
+			end := make(chan int, 1)
+			go func() {
+				last, _ := c.source.SessionEnd(ctx, host, focus.ID) // only to read faster
+				end <- last
+			}()
+			info, infoErr = c.source.SessionInfo(ctx, host, focus.ID)
+			last = <-end
+		}(cv.host)
+	} else {
+		close(asked)
+	}
 	if persona {
 		after := cv.after
 		if first && saved != nil {
@@ -599,17 +623,18 @@ func (c *Collector) readOn(ctx context.Context, focus Focus, cv *conversation, s
 		if err := c.source.MayRead(ctx, focus.ID, after); err != nil {
 			return err
 		}
-	} else {
-		cv.host = focus.MachineID
 	}
-	switch {
-	case cv.host == "":
+	<-asked
+	if cv.host == "" {
 		var err error
 		if last, err = c.findSession(ctx, focus.ID, cv); err != nil {
 			return err
 		}
-	case !cv.whole:
-		last, _ = c.source.SessionEnd(ctx, cv.host, focus.ID) // only to read faster
+		if !cv.blind {
+			info, infoErr = c.source.SessionInfo(ctx, cv.host, focus.ID)
+		}
+	} else if !first && !cv.whole { // a reading that broke off goes on
+		last, _ = c.source.SessionEnd(ctx, cv.host, focus.ID)
 	}
 	if cv.blind {
 		return nil
@@ -619,11 +644,10 @@ func (c *Collector) readOn(ctx context.Context, focus Focus, cv *conversation, s
 		return err
 	}
 	if first {
-		info, err := c.source.SessionInfo(ctx, cv.host, focus.ID)
-		if errors.Is(err, errGone) && !persona {
-			return err
+		if errors.Is(infoErr, errGone) && !persona {
+			return infoErr
 		}
-		if saved != nil && err == nil && !info.Archived && last >= saved.After {
+		if saved != nil && infoErr == nil && !info.Archived && last >= saved.After {
 			*cv = *c.restore(saved, at)
 		} else {
 			cv.start = c.now()
