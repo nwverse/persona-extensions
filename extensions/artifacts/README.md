@@ -21,7 +21,7 @@ Each conversation lists only what it made itself. The panel opens from the heade
 - Files of one name in a list show the folder that tells them apart.
 - Lists of more than 8 files have a search box, and files older than 7 days fold by month.
 - The `⋯` menu pins a file, copies its path or removes it from the list. A removed file comes back when the conversation hands it over again later, or with **Restore all**, which restores the files of this conversation. Pins and removals belong to the file, so a file listed in two conversations is pinned or removed in both.
-- Markdown, text, CSV/TSV and pictures (PNG, JPEG, WebP, GIF) on the hub's computer preview in the panel. In a Markdown preview only https links work; links within the document or to other files show as text. For other formats, and files on another computer, the panel shows where the file is, with **Copy path**.
+- Markdown, text, CSV/TSV and pictures (PNG, JPEG, WebP, GIF) on the hub's computer preview in the panel. In a Markdown preview only https links work; links within the document or to other files show as text. Everything else, such as web pages, PDF and Office files, and any file on another computer, opens in Persona's own file viewer in the same panel, where it can be made wide and Back returns to the list. A web page is drawn there in its sandbox, with scripts and the network off until you turn them on. The app reads such a file with your own access; the extension gets nothing of it.
 - A local file that was moved or deleted stays listed and says so.
 
 The entry ships hidden: turn on **Extension panels** in Settings › Interface Layout, in the toolbar or in the ⋯ menu.
@@ -60,8 +60,10 @@ Every requested permission is read-only (plus the extension's own preference and
 
 ## How it reads
 
-- Only the conversation beside the panel is read, and only while the panel is open. The first time it is read from its first line to its last, 500 lines a page and up to 8 pages at the same time; after that, only what is new. Up to 64 conversations stay in memory, and nothing about files is stored.
+- Only the conversation beside the panel is read, and only while the panel is open. The first time it is read from its first line to its last, 500 lines a page and up to 8 pages at the same time; after that, only what is new. Up to 64 conversations stay in memory.
+- Over a restart or an upgrade, the last 64 conversations read are kept for up to 30 days in the extension's `cache/` folder on the hub's computer: file paths and names, when and how the conversation wrote or named them, and how far it was read. No messages are kept. The kept list shows only after the hub gives the conversation again and its lines are still the same ones; a conversation that was deleted, cleared or closed to this extension never shows it, and an archived one is read from its start. Once a day a conversation is read from its start again, in the background.
 - For a Persona conversation the hub is asked for its words first, every time. When Persona keeps them from this extension, nothing else of the conversation is asked for.
+- When the hub or a computer is away for a moment, the list stays and is read again by itself.
 - A conversation is read again after 45 seconds at the earliest, or when the Agent session ends. **Refresh** reads it from the start, so files of messages that were taken back go away.
 - What is known shows at once. A conversation nothing is known of waits up to 1.7 seconds. Then the panel shows the files found so far and how much of the conversation has been read, and fills in as it reads.
 
@@ -80,7 +82,7 @@ Both artifact discovery and local file preview share the exact same hidden-direc
 
 ## Current limitations (V1)
 
-- **No cross-computer file preview or native file download**: Extension Hub scopes do not expose remote file downloads (`GET /api/v1/machines/{mid}/file`) or `persona://file/...` actions yet. Remote files and unsupported formats (PDF, HTML, Office documents) display their location on the original computer with a **Copy path** action.
+- **What the app's viewer cannot show**: whether a file on another computer can be read is up to that computer being connected. A file the path policy above keeps out, such as a link to a credential, is not opened; its path can still be copied.
 - **Files nobody hands over**: a file a command wrote is not listed when no reply names it. One that is named, but was neither written with a file tool nor named in a command, needs a `file:` line.
 - **Files told from commands**: which files a command wrote is worked out from its text. For a Persona conversation, a command that does not say which folder a file is in counts only when the file was last written while that command ran, on the hub's computer. So a file that a script wrote without naming it, or that was changed again later, can be missing. In an Agent's session, such a file needs a `file:` line.
 - **Persona conversations no longer in the hub's list**: their tool calls cannot be read, so nobody can tell which files they made, and the panel says so.

@@ -8,6 +8,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"log"
+	"path/filepath"
 	"strings"
 
 	"github.com/nwverse/persona-extensions/pluginkit"
@@ -46,6 +47,9 @@ func configure(app *App, init *ext.Init, hub *ext.Hub) error {
 	app.Hub = hub
 	app.Store = NewPrefsStore(hub, nil)
 	app.Collector = NewCollector(newRealHubSource(hub, baseURL, token), "", nil)
+	if init != nil && init.Info().DataDir != "" {
+		app.Collector.saved.dir = filepath.Join(init.Info().DataDir, "cache", savedFolder)
+	}
 	app.Collector.changed = func() { _ = hub.Invalidate("") }
 	return nil
 }

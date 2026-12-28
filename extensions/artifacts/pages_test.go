@@ -83,7 +83,7 @@ func TestPagesReadSideBySideMissNothing(t *testing.T) {
 type longSource struct {
 	*fakeHubSource
 	asks, pages, now, most, starts atomic.Int32
-	breaks                         atomic.Bool // once, on a page in the middle
+	breaks                         atomic.Int32 // so many times, on a page in the middle
 }
 
 func (s *longSource) MayRead(ctx context.Context, id string, after int) error {
@@ -99,7 +99,8 @@ func (s *longSource) SessionItems(ctx context.Context, mid, sid string, after in
 	if after == 0 {
 		s.starts.Add(1)
 	}
-	if after < 47020 && after+1000 >= 47020 && s.breaks.CompareAndSwap(true, false) {
+	if after < 47020 && after+1000 >= 47020 && s.breaks.Load() > 0 {
+		s.breaks.Add(-1)
 		return itemsPage{}, errors.New("offline")
 	}
 	return s.fakeHubSource.SessionItems(ctx, mid, sid, after)
@@ -142,11 +143,11 @@ func TestLongConversationIsReadSideBySide(t *testing.T) {
 		t.Errorf("lists %q", got)
 	}
 	defer func() { // a reading that broke off leaves no gap
-		src.breaks.Store(true)
+		src.breaks.Store(int32(1 + len(readAgainAfter)))
 		again := NewCollector(src, "/home/alex-example", func() time.Time { return now })
 		again.firstWait = 30 * time.Second
 		focus := Focus{ID: "conv"}
-		if _, _, err := again.Show(context.Background(), focus, false); err == nil || src.breaks.Load() {
+		if _, _, err := again.Show(context.Background(), focus, false); err == nil || src.breaks.Load() != 0 {
 			t.Fatalf("the reading did not break off: %v", err)
 		}
 		src.starts.Store(0)

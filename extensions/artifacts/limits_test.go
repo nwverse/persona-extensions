@@ -65,7 +65,7 @@ func TestVeryLongListStaysWithinHubLimit(t *testing.T) {
 		p := fmt.Sprintf("/home/alex-example/trip/plan-%d.md", i)
 		files = append(files, Artifact{ID: MakeArtifactID("", p), Title: fmt.Sprintf("plan-%d.md", i), Path: p, CanonicalPath: p, Kind: KindDoc, Extension: ".md", UpdatedAt: now.Add(-time.Duration(i) * time.Minute)})
 	}
-	view := (&App{}).renderListView(enTexts, now, files, Prefs{Hidden: map[string]time.Time{files[0].ID: now}}, pageState{})
+	view := (&App{}).renderListView(enTexts, now, files, "hub", Prefs{Hidden: map[string]time.Time{files[0].ID: now}}, pageState{})
 	assertValidExtensionView(t, view)
 }
 

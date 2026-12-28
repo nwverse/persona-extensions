@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"path"
 	"slices"
 	"strings"
@@ -208,7 +209,7 @@ func (a *App) renderView(ctx context.Context, r *ext.UIRequest, st pageState, fo
 		st.SelectedID = ""
 	}
 
-	v := a.renderListView(t, now, files, prefs, st)
+	v := a.renderListView(t, now, files, a.Collector.Host(focus), prefs, st)
 	if !done {
 		// Files already found stay; an empty list says it is still looking.
 		loading := wire.Section{Key: "reading", Items: []wire.Component{readingRow(t, a.Collector.Seen(focus))}}
@@ -232,7 +233,9 @@ func readingRow(t *texts, seen float64) wire.Component {
 }
 
 func (a *App) emptyErrorView(t *texts, st pageState) *wire.View {
-	return noticeView(t, st, "warning", t.errorTitle, t.errorDetail)
+	v := noticeView(t, st, "warning", t.errorTitle, t.errorDetail)
+	v.RefreshAfter = 30
+	return v
 }
 
 // noticeView says why there is no list, with a button to try again.
@@ -255,7 +258,7 @@ func noticeView(t *texts, st pageState, icon, title, detail string) *wire.View {
 	}
 }
 
-func (a *App) renderListView(t *texts, now time.Time, files []Artifact, prefs Prefs, st pageState) *wire.View {
+func (a *App) renderListView(t *texts, now time.Time, files []Artifact, host string, prefs Prefs, st pageState) *wire.View {
 	var listed []Artifact
 	hiddenCount := 0
 	for _, art := range files {
@@ -337,7 +340,7 @@ func (a *App) renderListView(t *texts, now time.Time, files []Artifact, prefs Pr
 	if len(pinned) > 0 {
 		items := make([]wire.Component, 0, len(pinned))
 		for _, art := range pinned {
-			items = append(items, a.artifactRow(t, now, art, folders[art.ID], true))
+			items = append(items, a.artifactRow(t, now, art, folders[art.ID], host, true))
 		}
 		sections = append(sections, wire.Section{
 			Key:   "pinned",
@@ -381,7 +384,7 @@ func (a *App) renderListView(t *texts, now time.Time, files []Artifact, prefs Pr
 	if len(recent) > 0 {
 		items := make([]wire.Component, 0, len(recent))
 		for _, art := range recent {
-			items = append(items, a.artifactRow(t, now, art, folders[art.ID], false))
+			items = append(items, a.artifactRow(t, now, art, folders[art.ID], host, false))
 		}
 		secTitle := ""
 		if len(pinned) > 0 || len(buckets) > 0 {
@@ -397,7 +400,7 @@ func (a *App) renderListView(t *texts, now time.Time, files []Artifact, prefs Pr
 	for _, b := range buckets {
 		items := make([]wire.Component, 0, len(b.items))
 		for _, art := range b.items {
-			items = append(items, a.artifactRow(t, now, art, folders[art.ID], false))
+			items = append(items, a.artifactRow(t, now, art, folders[art.ID], host, false))
 		}
 		sections = append(sections, wire.Section{
 			Key:         "earlier_" + b.key,
@@ -466,7 +469,7 @@ func foldersOfNamesakes(files []Artifact) map[string]string {
 	return folders
 }
 
-func (a *App) artifactRow(t *texts, now time.Time, art Artifact, folder string, pinned bool) wire.Component {
+func (a *App) artifactRow(t *texts, now time.Time, art Artifact, folder, host string, pinned bool) wire.Component {
 	var parts []string
 	if folder != "" {
 		parts = append(parts, truncateMiddle(folder, 40))
@@ -523,6 +526,7 @@ func (a *App) artifactRow(t *texts, now time.Time, art Artifact, folder string, 
 		Actions:  actions,
 	}
 
+	row.Action.Open = a.openTarget(art, host)
 	if art.IsLocal && !art.Missing && !art.Unreadable && !art.Heavy && isPreviewableRasterExt(art.Extension) {
 		row.Thumbnail = &wire.Thumbnail{
 			Ref:    "artifact:" + art.ID,
@@ -755,6 +759,28 @@ func (a *App) renderDetailView(t *texts, now time.Time, prefs Prefs, st pageStat
 		State:    ext.EncodeState(st),
 		Sections: sections,
 	}
+}
+
+// openTarget is the link that shows a file in the app's own viewer, in the same panel: a web page, a PDF, an Office file,
+// or any file on another computer. It is "" for one the panel previews itself, and for one it may not: the app reads
+// the file for the user, but only what is listed here, after the same path policy.
+func (a *App) openTarget(art Artifact, host string) string {
+	if host == "" || art.Missing {
+		return ""
+	}
+	if art.IsLocal && !art.Unreadable {
+		if isPreviewableRasterExt(art.Extension) && !art.Heavy || slices.Contains([]string{".md", ".markdown", ".txt", ".csv", ".tsv"}, strings.ToLower(art.Extension)) {
+			return ""
+		}
+		if _, _, err := ValidateLocalArtifactPath(art.Path, a.homeDir()); err != nil {
+			return ""
+		}
+	}
+	target := "persona://file/" + url.PathEscape(host) + "/" + url.PathEscape(art.Path)
+	if wire.CheckAssistantOpen(target) != nil {
+		return ""
+	}
+	return target
 }
 
 func hiddenRestoreSection(t *texts, hiddenCount int) wire.Section {

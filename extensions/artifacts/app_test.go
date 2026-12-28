@@ -69,6 +69,7 @@ type fakeHubSource struct {
 	items    map[string][]hubSessionItem // by machine/session
 	history  string
 	cwd      string
+	archived bool
 	msgs     map[string][]wire.AssistantMessage
 	pageSize int
 	failure  error
@@ -98,8 +99,8 @@ func (f *fakeHubSource) Machines(context.Context) ([]hubMachine, error) {
 	return f.machines, f.failure
 }
 
-func (f *fakeHubSource) SessionCwd(context.Context, string, string) (string, error) {
-	return f.cwd, f.failure
+func (f *fakeHubSource) SessionInfo(context.Context, string, string) (sessionInfo, error) {
+	return sessionInfo{Cwd: f.cwd, Archived: f.archived}, f.failure
 }
 
 func (f *fakeHubSource) SessionItems(_ context.Context, mid, sid string, after int) (itemsPage, error) {
@@ -198,6 +199,11 @@ func assertValidExtensionView(t *testing.T, v *wire.View) {
 	var decoded wire.View
 	if err := json.Unmarshal(raw, &decoded); err != nil {
 		t.Fatalf("unmarshal view: %v", err)
+	}
+	for _, a := range wire.Actions(&decoded) { // a file opens beside a conversation (nwverse/persona#41716); the SDK here is older
+		if strings.HasPrefix(a.Open, "persona://file/") && wire.CheckAssistantOpen(a.Open) == nil {
+			a.Open = ""
+		}
 	}
 	if dropped := wire.StripAssistantFieldsForExtensionPage(&decoded, "artifacts"); len(dropped) > 0 {
 		t.Fatalf("extension view had disallowed fields dropped: %v", dropped)

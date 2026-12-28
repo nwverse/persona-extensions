@@ -48,6 +48,9 @@ var errGone = errors.New("not on the hub, or not for this extension")
 // errAnew is a session whose lines have other numbers than when it was read last: it has to be read from the start.
 var errAnew = errors.New("the session has another history")
 
+// readAgainAfter are the waits before a reading that failed is tried again: the hub or a computer is away for a moment.
+var readAgainAfter = []time.Duration{200 * time.Millisecond, 500 * time.Millisecond}
+
 type hubSessionItem struct {
 	Seq       int             `json:"seq"`
 	TS        time.Time       `json:"ts"`
@@ -71,10 +74,16 @@ type itemsPage struct {
 	History   string           `json:"history"`
 }
 
+type sessionInfo struct {
+	Cwd      string `json:"cwd"`
+	Archived bool   `json:"archived"`
+}
+
 // hubSource is what Artifacts reads from the hub: one conversation at a time, after the last line it knows.
 type hubSource interface {
 	Machines(ctx context.Context) ([]hubMachine, error)
-	SessionCwd(ctx context.Context, machineID, sessionID string) (string, error)
+	// SessionInfo is the folder a session is in, and whether it was archived.
+	SessionInfo(ctx context.Context, machineID, sessionID string) (sessionInfo, error)
 	SessionItems(ctx context.Context, machineID, sessionID string, after int) (itemsPage, error)
 	// SessionEnd is the number of a session's last line.
 	SessionEnd(ctx context.Context, machineID, sessionID string) (int, error)
@@ -143,12 +152,9 @@ func (s *realHubSource) Machines(ctx context.Context) ([]hubMachine, error) {
 	return out.Machines, nil
 }
 
-func (s *realHubSource) SessionCwd(ctx context.Context, machineID, sessionID string) (string, error) {
-	var out struct {
-		Cwd string `json:"cwd"`
-	}
-	err := s.getJSON(ctx, "/api/v1/sessions/"+url.PathEscape(machineID)+"/"+url.PathEscape(sessionID)+"/info", &out)
-	return out.Cwd, err
+func (s *realHubSource) SessionInfo(ctx context.Context, machineID, sessionID string) (out sessionInfo, err error) {
+	err = s.getJSON(ctx, "/api/v1/sessions/"+url.PathEscape(machineID)+"/"+url.PathEscape(sessionID)+"/info", &out)
+	return out, err
 }
 
 func (s *realHubSource) SessionItems(ctx context.Context, machineID, sessionID string, after int) (page itemsPage, err error) {
@@ -180,8 +186,8 @@ func (s *realHubSource) MayRead(ctx context.Context, convID string, after int) e
 
 // Focus is the one conversation the panel is shown beside: a Persona conversation, or an Agent session.
 type Focus struct {
-	MachineID string // an Agent session's computer; "" for a Persona conversation
-	ID        string
+	MachineID string `json:"machine_id,omitempty"` // an Agent session's computer; "" for a Persona conversation
+	ID        string `json:"id"`
 }
 
 // conversation is what one conversation is known to have made. Nothing in it comes from another conversation. Its own
@@ -201,13 +207,15 @@ type conversation struct {
 	// runs are the commands of a Persona conversation that wrote files, or named some they may have written.
 	runs []commandRun
 
-	id      string
-	local   bool   // its files are on the hub's own computer
-	host    string // the computer the session is on
-	after   int    // the last line read
-	history string // itemsPage.History
-	cwd     string
-	blind   bool // the hub gives this conversation's words but not the session behind it
+	id       string
+	local    bool   // its files are on the hub's own computer
+	host     string // the computer the session is on
+	after    int    // the last line read
+	history  string // itemsPage.History
+	cwd      string
+	start    time.Time // when it was last read from its first line
+	archived bool
+	blind    bool // the hub gives this conversation's words but not the session behind it
 
 	whole  bool // read to its end at least once
 	readAt time.Time
@@ -364,6 +372,8 @@ type Collector struct {
 	cacheTTL      time.Duration
 	// firstWait is how long pages wait for a conversation nothing is known of, from when its reading begins.
 	firstWait time.Duration
+	// saved keeps what was read over a restart.
+	saved savedStore
 	// changed is told when a reading found something the page may not show yet, or a first one got further.
 	changed func()
 
@@ -378,7 +388,7 @@ func NewCollector(source hubSource, homeDir string, now func() time.Time) *Colle
 	host, _ := os.Hostname()
 	return &Collector{
 		source: source, home: NewHomeAliases(homeDir), localHostname: host, now: now,
-		cacheTTL: defaultCacheTTL, firstWait: firstWaitMost, conversations: map[Focus]*conversation{},
+		cacheTTL: defaultCacheTTL, firstWait: firstWaitMost, saved: savedStore{now: now}, conversations: map[Focus]*conversation{},
 	}
 }
 
@@ -419,7 +429,7 @@ func (c *Collector) Show(ctx context.Context, focus Focus, force bool) (files []
 		c.dropOldest(focus)
 	}
 	cv.usedAt = c.now()
-	if cv.busy == nil && (force || cv.readAt.IsZero() || c.now().Sub(cv.readAt) >= c.cacheTTL || errors.Is(cv.err, errGone) && c.now().Sub(cv.readAt) >= closedTTL) {
+	if cv.busy == nil && (force || cv.readAt.IsZero() || c.now().Sub(cv.readAt) >= c.cacheTTL || cv.err != nil && c.now().Sub(cv.readAt) >= closedTTL) {
 		cv.busy, cv.began = make(chan struct{}), time.Now()
 		go c.read(focus, cv, force)
 	}
@@ -435,6 +445,9 @@ func (c *Collector) Show(ctx context.Context, focus Focus, force bool) (files []
 	c.mu.Lock()
 	files, done, err = cv.artifacts(), cv.whole || cv.busy == nil, cv.err
 	c.mu.Unlock()
+	if errors.Is(err, errGone) {
+		files = nil
+	}
 	for i := range files {
 		if files[i].IsLocal {
 			files[i].Missing, files[i].Unreadable = LocalFileState(files[i], c.home.Home)
@@ -453,6 +466,16 @@ func (c *Collector) Blind(focus Focus) bool {
 	defer c.mu.Unlock()
 	cv := c.conversations[focus]
 	return cv != nil && cv.whole && cv.blind
+}
+
+// Host is the computer the files of a conversation are on; "" while it is not known.
+func (c *Collector) Host(focus Focus) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if cv := c.conversations[focus]; cv != nil {
+		return cv.host
+	}
+	return ""
 }
 
 // Seen is how much of a conversation its first reading has been through, 0 to 1.
@@ -507,21 +530,46 @@ func (c *Collector) read(focus Focus, cv *conversation, anew bool) {
 			go c.changed()
 		}
 	}
-	err := c.readOn(ctx, focus, next, show)
-	for tries := 0; errors.Is(err, errAnew) && tries < 3; tries++ {
-		next = emptyConversation()
-		err = c.readOn(ctx, focus, next, show)
+	var saved *savedConversation
+	if !anew && next.after == 0 {
+		saved = c.saved.load(focus)
+	}
+	err := c.readOn(ctx, focus, next, saved, show)
+	for tries := 0; err != nil && !errors.Is(err, errGone) && tries < len(readAgainAfter); tries++ {
+		if errors.Is(err, errAnew) { // another history: nothing known of it holds
+			next, saved = emptyConversation(), nil
+		} else {
+			time.Sleep(readAgainAfter[tries])
+		}
+		err = c.readOn(ctx, focus, next, saved, show)
 	}
 	c.mu.Lock()
-	first := !cv.whole
-	if err == nil {
+	first, after := !cv.whole, cv.after
+	switch {
+	case err == nil:
 		cv.take(next)
 		cv.whole = true
+	case errors.Is(err, errGone): // nothing of it is shown again before the hub gives it again
+		usedAt, busy := cv.usedAt, cv.busy
+		*cv = *emptyConversation()
+		cv.usedAt, cv.busy = usedAt, busy
 	}
 	cv.err, cv.readAt = err, c.now()
 	news := first || !slices.Equal(before, cv.artifacts())
+	old := err == nil && !anew && !cv.blind && c.now().Sub(cv.start) >= readAnewAfter
+	c.mu.Unlock()
+	// The next reading waits for this, so what is kept only moves on.
+	if err == nil && !next.blind && !next.archived && (first || anew || next.after != after) {
+		c.saved.save(next.keep(focus))
+	} else if err == nil && next.archived || errors.Is(err, errGone) && focus.MachineID != "" {
+		c.saved.drop(focus)
+	}
+	c.mu.Lock()
 	close(cv.busy)
-	cv.busy = nil
+	if cv.busy = nil; old {
+		cv.busy, cv.began = make(chan struct{}), time.Now()
+		go c.read(focus, cv, true)
+	}
 	c.mu.Unlock()
 	if news && c.changed != nil {
 		c.changed()
@@ -534,10 +582,21 @@ func (c *Collector) read(focus Focus, cv *conversation, anew bool) {
 // A Persona conversation follows what the user lets this extension read (personal information), which the hub tells by
 // giving its words or not: it is asked for them first each time, and once it keeps them back, the session behind the
 // conversation is not read either. That session has the same words, so they are not all asked for twice.
-func (c *Collector) readOn(ctx context.Context, focus Focus, cv *conversation, show func(found *conversation)) error {
+//
+// saved is what was kept of it before a restart, for a cv nothing is known of. It is taken over once the hub gives the
+// conversation, and nothing of it is shown before a page of lines that belongs to the same history.
+func (c *Collector) readOn(ctx context.Context, focus Focus, cv *conversation, saved *savedConversation, show func(found *conversation)) error {
 	persona, last := focus.MachineID == "", 0
+	first := cv.after == 0
+	if cv.host == "" && saved != nil {
+		cv.host = saved.Host
+	}
 	if persona {
-		if err := c.source.MayRead(ctx, focus.ID, cv.after); err != nil {
+		after := cv.after
+		if first && saved != nil {
+			after = saved.After
+		}
+		if err := c.source.MayRead(ctx, focus.ID, after); err != nil {
 			return err
 		}
 	} else {
@@ -549,7 +608,7 @@ func (c *Collector) readOn(ctx context.Context, focus Focus, cv *conversation, s
 		if last, err = c.findSession(ctx, focus.ID, cv); err != nil {
 			return err
 		}
-	case cv.after == 0:
+	case !cv.whole:
 		last, _ = c.source.SessionEnd(ctx, cv.host, focus.ID) // only to read faster
 	}
 	if cv.blind {
@@ -559,14 +618,24 @@ func (c *Collector) readOn(ctx context.Context, focus Focus, cv *conversation, s
 	if err != nil {
 		return err
 	}
+	if first {
+		info, err := c.source.SessionInfo(ctx, cv.host, focus.ID)
+		if errors.Is(err, errGone) && !persona {
+			return err
+		}
+		if saved != nil && err == nil && !info.Archived && last >= saved.After {
+			*cv = *c.restore(saved, at)
+		} else {
+			cv.start = c.now()
+		}
+		cv.archived, cv.cwd = info.Archived, cmp.Or(cv.cwd, info.Cwd)
+	}
 	cv.local = at.machineID == ""
 	if persona {
 		cv.id, cv.shell = focus.ID, cmp.Or(cv.shell, &ownShell{})
-		if cv.shell.home == "" {
-			cv.shell.home, _ = c.source.SessionCwd(ctx, cv.host, focus.ID) // without it, only whole paths are known
-		}
+		cv.shell.home = cmp.Or(cv.shell.home, cv.cwd) // without it, only whole paths are known
 	}
-	found := cv.fork()
+	found, from := cv.fork(), cv.after
 	err = readPages(ctx, cv.after, last, func(ctx context.Context, after int) (page[itemsPage], error) {
 		got, err := c.source.SessionItems(ctx, cv.host, focus.ID, after)
 		out := page[itemsPage]{body: got, more: got.MoreAfter, upto: after}
@@ -575,13 +644,13 @@ func (c *Collector) readOn(ctx context.Context, focus Focus, cv *conversation, s
 		}
 		return out, err
 	}, func(got itemsPage, left int) {
-		if last > 0 { // the first reading
-			found.after, found.seen = 0, 1-float64(left)/float64(max(left, last))
+		if !cv.whole && last > 0 && (cv.history == "" || got.History == cv.history) {
+			found.after, found.seen = 0, 1-float64(left)/float64(max(left, last-from, 1))
 			c.addItems(ctx, focus.ID, found, got, at)
 			show(found)
 		}
 	}, func(got itemsPage) error {
-		if cv.history != "" && got.History != "" && got.History != cv.history {
+		if cv.history != "" && got.History != cv.history && (got.History != "" || first) {
 			return errAnew
 		}
 		c.addItems(ctx, focus.ID, cv, got, at)
@@ -718,7 +787,8 @@ func (c *Collector) absolute(ctx context.Context, id string, cv *conversation, p
 		return p
 	}
 	if cv.cwd == "" {
-		cv.cwd, _ = c.source.SessionCwd(ctx, cv.host, id)
+		info, _ := c.source.SessionInfo(ctx, cv.host, id)
+		cv.cwd = info.Cwd
 	}
 	if cv.cwd == "" {
 		return ""
