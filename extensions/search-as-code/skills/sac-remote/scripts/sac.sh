@@ -9,4 +9,18 @@ if [ $# -lt 2 ]; then
 fi
 method=$1
 path=$2
-exec curl -sS -X "$method" "${SAC_BASE:?}$path"
+
+curl_args=(-sS -X "$method")
+if [ -n "${SAC_BASE:-}" ]; then
+  exec curl "${curl_args[@]}" "${SAC_BASE}$path"
+fi
+if [ -n "${SAC_SOCKET:-}" ]; then
+  if [ -n "${SAC_TOKEN:-}" ]; then
+    printf 'header = "Authorization: Bearer %s"\n' "$SAC_TOKEN" |
+      curl "${curl_args[@]}" --unix-socket "$SAC_SOCKET" -K - "http://sac$path"
+    exit $?
+  fi
+  exec curl "${curl_args[@]}" --unix-socket "$SAC_SOCKET" "http://sac$path"
+fi
+echo "sac: SAC_BASE or SAC_SOCKET is not set" >&2
+exit 1

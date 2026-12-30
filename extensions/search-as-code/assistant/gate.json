@@ -2,8 +2,9 @@
   "command": "sac",
   "script": "sac-remote/scripts/sac.sh",
   "title": "AI 聊天记录搜索",
-  "env": ["SAC_BASE", "SAC_TOKEN"],
+  "env": ["SAC_BASE", "SAC_SOCKET", "SAC_TOKEN"],
   "base_env": "SAC_BASE",
+  "socket_env": "SAC_SOCKET",
   "secret": ["SAC_TOKEN"],
   "rules": [
     {"method": "GET", "path": "/machines", "action": "allow"},

@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -400,14 +403,26 @@ func TestGateAsksBeforeReadingHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	var gate struct {
-		Command, Script, BaseEnv string
-		Secret                   []string
-		Env                      []string
-		Rules                    []struct{ Method, Path, Action string }
+		Command   string   `json:"command"`
+		Script    string   `json:"script"`
+		BaseEnv   string   `json:"base_env"`
+		SocketEnv string   `json:"socket_env"`
+		Secret    []string `json:"secret"`
+		Env       []string `json:"env"`
+		Rules     []struct {
+			Method string `json:"method"`
+			Path   string `json:"path"`
+			Action string `json:"action"`
+		} `json:"rules"`
 	}
 	dec := json.NewDecoder(strings.NewReader(string(raw)))
 	if err := dec.Decode(&gate); err != nil {
 		t.Fatal(err)
+	}
+	if gate.Command != "sac" || gate.BaseEnv != "SAC_BASE" || gate.SocketEnv != "SAC_SOCKET" ||
+		!slices.Equal(gate.Secret, []string{"SAC_TOKEN"}) ||
+		!slices.Equal(gate.Env, []string{"SAC_BASE", "SAC_SOCKET", "SAC_TOKEN"}) {
+		t.Fatalf("gate: %+v", gate)
 	}
 	if _, err := os.Stat(filepath.Join("skills", gate.Script)); err != nil {
 		t.Fatalf("gate script: %v", err)
@@ -439,15 +454,85 @@ func TestGateAsksBeforeReadingHistory(t *testing.T) {
 		}
 	}
 
-	// The credentials name exactly the gate's variables.
+	// The credentials stay within gate.Env: relayed Unix socket when running under ext.Main (leaving SAC_BASE
+	// empty so nodes inject their own proxy URL and remote machines use gate.relay), or SAC_BASE fallback when
+	// only a hub URL is configured.
 	a, _, _ := newAPIApp(t)
+	a.socket = ""
 	out, err := a.assistant(context.Background(), "credentials", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	env := out.(map[string]any)["env"].(map[string]string)
-	if env["SAC_BASE"] != "http://127.0.0.1:1/api/v1/extensions/search-as-code" || env["SAC_TOKEN"] != "test-token" || len(env) != len(gate.Env) {
-		t.Fatalf("credentials %v", env)
+	if env["SAC_BASE"] != "http://127.0.0.1:1/api/v1/extensions/search-as-code" || env["SAC_TOKEN"] != "test-token" || len(env) != 2 {
+		t.Fatalf("credentials without socket %v", env)
+	}
+	for k := range env {
+		if !slices.Contains(gate.Env, k) {
+			t.Fatalf("credential %q missing from gate.Env %v", k, gate.Env)
+		}
+	}
+	a.socket = "/tmp/sac-http.sock"
+	out, err = a.assistant(context.Background(), "credentials", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env = out.(map[string]any)["env"].(map[string]string)
+	if env["SAC_SOCKET"] != "/tmp/sac-http.sock" || env["SAC_TOKEN"] != "test-token" || env["SAC_BASE"] != "" || len(env) != 2 {
+		t.Fatalf("credentials with socket %v", env)
+	}
+	for k := range env {
+		if !slices.Contains(gate.Env, k) {
+			t.Fatalf("credential %q missing from gate.Env %v", k, gate.Env)
+		}
+	}
+}
+
+func TestGateScriptUsesBaseOrUnixSocketFallback(t *testing.T) {
+	type capturedRequest struct{ auth, method, path string }
+	requests := make(chan capturedRequest, 2)
+	mux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- capturedRequest{auth: r.Header.Get("Authorization"), method: r.Method, path: r.URL.RequestURI()}
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	})
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	cmd := exec.Command("bash", "skills/sac-remote/scripts/sac.sh", "GET", "/machines")
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "SAC_BASE=" + srv.URL}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("sac.sh with SAC_BASE failed: %v\n%s", err, out)
+	}
+	got := <-requests
+	if got.method != "GET" || got.path != "/machines" || got.auth != "" {
+		t.Fatalf("base call got method=%q path=%q auth=%q", got.method, got.path, got.auth)
+	}
+
+	sockDir, err := os.MkdirTemp("/tmp", "sac-sock-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sock := filepath.Join(sockDir, "sac.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	us := &http.Server{Handler: mux}
+	defer us.Close()
+	go func() { _ = us.Serve(ln) }()
+
+	cmd = exec.Command("bash", "skills/sac-remote/scripts/sac.sh", "GET", "/projects/hub")
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "SAC_SOCKET=" + sock, "SAC_TOKEN=secret-tok"}
+	out, err = cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("sac.sh with SAC_SOCKET failed: %v\n%s", err, out)
+	}
+	got = <-requests
+	if got.method != "GET" || got.path != "/projects/hub" || got.auth != "Bearer secret-tok" {
+		t.Fatalf("socket call got method=%q path=%q auth=%q", got.method, got.path, got.auth)
 	}
 }
 

@@ -218,13 +218,22 @@ func (a *app) assistant(_ context.Context, method string, params json.RawMessage
 	case "credentials":
 		a.mu.Lock()
 		defer a.mu.Unlock()
-		if a.hubURL == "" || a.token == "" {
-			return nil, errors.New("the hub gave no API address or token (permissions.hub not granted)")
+		sock := strings.TrimSpace(a.socket)
+		if sock == "" {
+			sock = strings.TrimSpace(ext.Env().Socket)
 		}
-		return map[string]any{"env": map[string]string{
-			"SAC_BASE":  a.hubURL + "/api/v1/extensions/" + about.ID,
+		if a.token == "" || (sock == "" && a.hubURL == "") {
+			return nil, errors.New("the hub gave no API address, socket, or token (permissions.hub not granted)")
+		}
+		env := map[string]string{
 			"SAC_TOKEN": a.token,
-		}}, nil
+		}
+		if sock != "" {
+			env["SAC_SOCKET"] = sock
+		} else {
+			env["SAC_BASE"] = a.hubURL + "/api/v1/extensions/" + about.ID
+		}
+		return map[string]any{"env": env}, nil
 	case "summary":
 		var p struct {
 			Summary string `json:"summary"`

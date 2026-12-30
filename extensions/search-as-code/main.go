@@ -104,15 +104,15 @@ type app struct {
 	beforeInvalidate     func()
 	// fleet: the computers a search fans out to (nil without a hub connection); hubURL and token: the hub's API
 	// for this extension, handed to the assistant's gated command.
-	fleet         *fleet
-	hub           *ext.Hub
-	hubURL, token string
+	fleet                 *fleet
+	hub                   *ext.Hub
+	hubURL, socket, token string
 	// vec: the central vector index of all computers (semantic_service.go), nil-safe.
 	vec *vecService
 }
 
 func newApp(dir string) *app {
-	return &app{store: newStore(dir), now: time.Now, vec: newVecService()}
+	return &app{store: newStore(dir), socket: strings.TrimSpace(ext.Env().Socket), now: time.Now, vec: newVecService()}
 }
 
 func program(a *app) ext.Program {
@@ -141,6 +141,9 @@ func (a *app) init(_ context.Context, in *ext.Init, hub *ext.Hub) (map[string]an
 	var cfg configSpec
 	cfgErr := in.Config(&cfg)
 	a.hubURL, a.token = strings.TrimRight(in.Hub.URL, "/"), in.Hub.Token
+	if a.socket == "" {
+		a.socket = strings.TrimSpace(ext.Env().Socket)
+	}
 	a.hub = hub
 	if hub != nil {
 		if a.fleet == nil {
