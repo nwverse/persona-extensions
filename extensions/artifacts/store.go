@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"sort"
 	"sync"
@@ -13,6 +14,10 @@ import (
 )
 
 const prefsStorageKey = "prefs"
+
+// removedBefore is the date of a removal from a version that did not keep one. It is older than any other removal and
+// says nothing about the file, so such a file stays removed until the user restores it.
+var removedBefore = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
 // Prefs holds user organization choices persisted in the extension's own Hub storage.
 // Original files on disk are never modified or deleted.
@@ -47,13 +52,12 @@ func (p *Prefs) UnmarshalJSON(data []byte) error {
 		return nil
 	}
 	var legacy []string
-	if err := json.Unmarshal(raw.Hidden, &legacy); err == nil && len(legacy) > 0 {
-		p.Hidden = make(map[string]time.Time, len(legacy))
-		legacyAt := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-		for _, id := range legacy {
-			p.Hidden[id] = legacyAt
-		}
-		return nil
+	if err := json.Unmarshal(raw.Hidden, &legacy); err != nil {
+		return err
+	}
+	p.Hidden = make(map[string]time.Time, len(legacy))
+	for _, id := range legacy {
+		p.Hidden[id] = removedBefore
 	}
 	return nil
 }
@@ -70,13 +74,13 @@ func (p Prefs) IsPinned(id string) bool {
 // IsHiddenAt reports whether artifact id is currently removed from the list.
 // Policy: removing an item keeps it hidden across routine re-scans; it only reappears if
 // the file is genuinely updated at a strictly newer timestamp (updatedAt.After(hiddenAt)),
-// or when the user restores it.
+// or when the user restores it. One removed before removals had a date (removedBefore) waits for the user.
 func (p Prefs) IsHiddenAt(id string, updatedAt time.Time) bool {
 	hiddenAt, ok := p.Hidden[id]
 	if !ok {
 		return false
 	}
-	if !updatedAt.IsZero() && updatedAt.After(hiddenAt) {
+	if !hiddenAt.Equal(removedBefore) && updatedAt.After(hiddenAt) {
 		return false
 	}
 	return true
@@ -122,45 +126,75 @@ func NewPrefsStore(backend storageBackend, now func() time.Time) *PrefsStore {
 	return &PrefsStore{backend: backend, now: now}
 }
 
-// Load returns the current preferences, reading from Hub storage on first access.
+// Load returns the current preferences, reading from Hub storage until that worked once. When it does not, they are the
+// last ones known, and Known is false.
 func (s *PrefsStore) Load(ctx context.Context) Prefs {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.loaded {
-		return s.prefs.Clone()
-	}
-	if s.backend != nil {
-		if entry, err := s.backend.StorageGet(ctx, prefsStorageKey); err == nil {
-			s.rev = entry.Revision
-			if raw, decErr := ext.StorageValue(entry.Data); decErr == nil && len(raw) > 0 {
-				var p Prefs
-				if json.Unmarshal(raw, &p) == nil {
-					s.prefs = p
-				}
-			}
-		}
-	}
-	s.loaded = true
+	_ = s.read(ctx)
 	return s.prefs.Clone()
 }
 
-// TogglePin pins or unpins artifact id. Returns the new pinned state.
+// Known reports whether the preferences are what Hub storage has, as far as this program can tell.
+func (s *PrefsStore) Known() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.loaded
+}
+
+// read makes s.prefs and s.rev what Hub storage has, unless they are; s.mu is held. Only when the hub says that there
+// are none does it start with none: what cannot be read or understood is an error, and must not be written over.
+func (s *PrefsStore) read(ctx context.Context) error {
+	if s.loaded {
+		return nil
+	}
+	var found Prefs
+	var rev string
+	if s.backend != nil {
+		entry, err := s.backend.StorageGet(ctx, prefsStorageKey)
+		switch {
+		case err == nil:
+			raw, err := ext.StorageValue(entry.Data)
+			if err != nil {
+				return err
+			}
+			if err := json.Unmarshal(raw, &found); err != nil {
+				return err
+			}
+			rev = entry.Revision
+		case !hasCode(err, "not_found"):
+			return err
+		}
+	}
+	s.prefs, s.rev, s.loaded = found, rev, true
+	return nil
+}
+
+func hasCode(err error, code string) bool {
+	var coded *ext.Error
+	return errors.As(err, &coded) && coded.Code == code
+}
+
+// TogglePin pins or unpins artifact id. Returns the new pinned state. Which of the two is settled by the preferences
+// first read: when another change comes in between, the retry does the same and does not turn that change around.
 func (s *PrefsStore) TogglePin(ctx context.Context, id string) (bool, error) {
-	var nowPinned bool
+	var settled, pin bool
 	err := s.mutate(ctx, func(p *Prefs) {
-		if p.IsPinned(id) {
+		if !settled {
+			settled, pin = true, !p.IsPinned(id)
+		}
+		switch {
+		case !pin:
 			p.Pinned = slices.DeleteFunc(p.Pinned, func(e PinnedEntry) bool { return e.ID == id })
-			nowPinned = false
-			return
+		case !p.IsPinned(id):
+			delete(p.Hidden, id)
+			p.Pinned = append([]PinnedEntry{{ID: id, PinnedAt: s.now().UTC()}}, p.Pinned...)
+			if len(p.Pinned) > 200 {
+				p.Pinned = p.Pinned[:200]
+			}
 		}
-		delete(p.Hidden, id)
-		p.Pinned = append([]PinnedEntry{{ID: id, PinnedAt: s.now().UTC()}}, p.Pinned...)
-		if len(p.Pinned) > 200 {
-			p.Pinned = p.Pinned[:200]
-		}
-		nowPinned = true
 	})
-	return nowPinned, err
+	return pin, err
 }
 
 // Hide removes artifact id from the list at max(now, artUpdatedAt) without touching the original file.
@@ -206,69 +240,58 @@ func trimHiddenMap(m map[string]time.Time, limit int) {
 	}
 }
 
+// mutate changes the preferences as they are in Hub storage and keeps them there; after an error nothing here has changed.
 func (s *PrefsStore) mutate(ctx context.Context, fn func(*Prefs)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.backend == nil {
-		s.loaded = true
-		next := s.prefs.Clone()
-		fn(&next)
-		s.prefs = next
-		return nil
-	}
-
 	var lastErr error
-	for attempt := 0; attempt < 3; attempt++ {
-		if !s.loaded || attempt > 0 {
-			entry, err := s.backend.StorageGet(ctx, prefsStorageKey)
-			if err == nil {
-				s.rev = entry.Revision
-				s.prefs = Prefs{}
-				if raw, decErr := ext.StorageValue(entry.Data); decErr == nil && len(raw) > 0 {
-					_ = json.Unmarshal(raw, &s.prefs)
-				}
-			} else {
-				s.rev = ""
-			}
-			s.loaded = true
+	for range 3 {
+		if err := s.read(ctx); err != nil {
+			return err
 		}
-
 		next := s.prefs.Clone()
 		fn(&next)
-		raw, err := json.Marshal(next)
-		if err != nil {
-			return err
+		if s.backend == nil {
+			s.prefs = next
+			return nil
 		}
-		encoded, err := ext.StorageBytes(raw)
-		if err != nil {
-			return err
+		rev, err := s.put(ctx, next)
+		if err == nil {
+			s.prefs, s.rev, s.loaded = next, rev, rev != ""
+			return nil
 		}
-		req, err := s.backend.StorageRequest(ctx)
-		if err != nil {
-			return err
+		s.loaded = false // somebody else changed them, or nobody knows whether this went through
+		if lastErr = err; !hasCode(err, "storage_conflict") {
+			break
 		}
-		op := wire.StorageOperation{
-			Kind: "put",
-			Key:  prefsStorageKey,
-			Data: encoded,
-		}
-		if s.rev != "" {
-			op.Revision = ext.StorageRevision(s.rev)
-		}
-		res, err := s.backend.StorageTransaction(ctx, wire.StorageTransactionParams{
-			RequestID:  req.RequestID,
-			Operations: []wire.StorageOperation{op},
-		})
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		s.prefs = next
-		if len(res.Items) > 0 && res.Items[0].Revision != "" {
-			s.rev = res.Items[0].Revision
-		}
-		return nil
 	}
 	return lastErr
+}
+
+// put writes p over the revision last read, or where there was none, and returns the new revision.
+func (s *PrefsStore) put(ctx context.Context, p Prefs) (rev string, err error) {
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return "", err
+	}
+	encoded, err := ext.StorageBytes(raw)
+	if err != nil {
+		return "", err
+	}
+	req, err := s.backend.StorageRequest(ctx)
+	if err != nil {
+		return "", err
+	}
+	params := wire.StorageTransactionParams{RequestID: req.RequestID, Operations: []wire.StorageOperation{{
+		Kind: "put", Key: prefsStorageKey, Data: encoded, Revision: ext.StorageRevision(s.rev),
+	}}}
+	res, err := s.backend.StorageTransaction(ctx, params)
+	if err != nil && !hasCode(err, "storage_conflict") { // the same request is done once, however often it is sent
+		res, err = s.backend.StorageTransaction(ctx, params)
+	}
+	if err != nil || len(res.Items) == 0 {
+		return "", err
+	}
+	return res.Items[0].Revision, nil
 }
