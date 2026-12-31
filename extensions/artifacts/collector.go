@@ -606,13 +606,23 @@ func (c *Collector) readOn(ctx context.Context, focus Focus, cv *conversation, s
 			return err
 		}
 	}
-	// How long the session is, its folder and whether it was archived: asked for together, since each can take a while.
+	// How long the session is, its folder and whether it was archived: asked for together, since each can take a while,
+	// and so are its computer and the lines after those kept.
 	var info sessionInfo
-	var infoErr error
-	if first && cv.host != "" {
+	var ahead func() (itemsPage, error)
+	var at place
+	var infoErr, atErr error
+	known := first && cv.host != ""
+	if known {
 		var asked sync.WaitGroup
 		asked.Go(func() { last, _ = c.source.SessionEnd(ctx, cv.host, focus.ID) }) // only to read faster
-		asked.Go(func() { info, infoErr = c.source.SessionInfo(ctx, cv.host, focus.ID) })
+		asked.Go(func() { at, atErr = c.place(ctx, cv.host) })
+		asked.Go(func() {
+			if info, infoErr = c.source.SessionInfo(ctx, cv.host, focus.ID); saved != nil && infoErr == nil && !info.Archived {
+				page, err := c.source.SessionItems(ctx, cv.host, focus.ID, saved.After)
+				ahead = func() (itemsPage, error) { return page, err }
+			}
+		})
 		asked.Wait()
 	}
 	if cv.host == "" {
@@ -629,9 +639,11 @@ func (c *Collector) readOn(ctx context.Context, focus Focus, cv *conversation, s
 	if cv.blind {
 		return nil
 	}
-	at, err := c.place(ctx, cv.host)
-	if err != nil {
-		return err
+	if !known {
+		at, atErr = c.place(ctx, cv.host)
+	}
+	if atErr != nil {
+		return atErr
 	}
 	if first {
 		if errors.Is(infoErr, errGone) && !persona {
@@ -650,8 +662,12 @@ func (c *Collector) readOn(ctx context.Context, focus Focus, cv *conversation, s
 		cv.shell.home = cmp.Or(cv.shell.home, cv.cwd) // without it, only whole paths are known
 	}
 	found, from := cv.fork(), cv.after
-	err = readPages(ctx, cv.after, last, func(ctx context.Context, after int) (page[itemsPage], error) {
-		got, err := c.source.SessionItems(ctx, cv.host, focus.ID, after)
+	err := readPages(ctx, cv.after, last, func(ctx context.Context, after int) (page[itemsPage], error) {
+		read := func() (itemsPage, error) { return c.source.SessionItems(ctx, cv.host, focus.ID, after) }
+		if ahead != nil && after == saved.After {
+			read = ahead
+		}
+		got, err := read()
 		out := page[itemsPage]{body: got, more: got.MoreAfter, upto: after}
 		for _, it := range got.Items {
 			out.upto = max(out.upto, it.Seq)
