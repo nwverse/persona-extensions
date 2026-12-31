@@ -55,22 +55,33 @@ func first(names ...string) string {
 // gives a program it stops (5 seconds after closing stdin, and again after SIGTERM). A variable for the tests.
 var httpDrain = 5 * time.Second
 
+// listenUnix listens on the unix socket at path. A variable for the tests, which hold it up.
+var listenUnix = func(path string) (net.Listener, error) { return net.Listen("unix", path) }
+
 // ServeHTTP serves h on the unix socket at path (the hub forwards /api/v1/extensions/<id>/… and an api
 // contribution's prefix to it) until ctx ends. GET /health, which the hub polls, is answered here.
 //
 // When ctx ends it stops accepting connections and returns once the requests in flight are answered; requests
 // still running after 5 seconds are cut, and the error says so.
 func ServeHTTP(ctx context.Context, path string, h http.Handler) error {
-	_ = os.Remove(path)
-	serve, err := BindHTTP(ctx, path, h)
+	serve, err := bindFresh(ctx, path, h)
 	if err != nil {
 		return err
 	}
 	return serve()
 }
 
+// bindFresh is BindHTTP in place of the socket file a killed run may have left at path.
+func bindFresh(ctx context.Context, path string, h http.Handler) (func() error, error) {
+	_ = os.Remove(path)
+	return BindHTTP(ctx, path, h)
+}
+
 func BindHTTP(ctx context.Context, path string, handler http.Handler) (func() error, error) {
-	listener, err := net.Listen("unix", path)
+	if handler == nil {
+		handler = http.NotFoundHandler()
+	}
+	listener, err := listenUnix(path)
 	if err != nil {
 		return nil, err
 	}

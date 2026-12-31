@@ -253,3 +253,277 @@ test("PageBridge omits optional undefined fields in callback results while keepi
  } finally { connection.close(); }
 });
 
+test("legacy component bundles without snapshotReadiness return post-event snapshots on snapshot transport", async () => {
+ let clicks = 0;
+ function Counter() {
+  const [count, setCount] = useState(0);
+  return createElement(View, {key: "root", title: `count=${count}`, children: createElement(Section, {key: "main", children:
+   createElement(Button, {key: "inc", title: "Inc", action: callback(() => { clicks++; setCount(c => c + 1); return {toast: `n=${clicks}`}; })})})});
+ }
+ const modern = componentPage(() => createElement(Counter, {key: "page"}));
+ const legacyBundle = {...modern, snapshotReadiness: undefined};
+ const frames: any[] = [];
+ const conn = connect({id: "legacy-snap", version: "1", ui: {home: legacyBundle}}, line => frames.push(JSON.parse(line)));
+ let seq = 0;
+ const call = async (method: string, params: unknown = {}) => {
+  const id = String(++seq);
+  conn.line(JSON.stringify({id, method, params}));
+  await conn.drain();
+  return frames.find(frame => frame.id === id);
+ };
+ try {
+  await call("initialize", {protocol: 1});
+  const mounted = (await call("ui.page.mount", {session: "s1", transport: "snapshot", params: {contribution: "home"}})).result as Snapshot;
+  expect(mounted.view.title).toBe("count=0");
+  const actionId = (mounted.view.sections[0].items[0] as {action: {id: string}}).action.id;
+
+  const first = (await call("ui.page.event", {session: "s1", ticket: "host", interaction: {
+   generation: mounted.generation, version: mounted.version, eventId: "e1", key: "inc", actionId, values: {},
+  }})).result;
+  expect(first.status).toBe("accepted");
+  expect(first.result).toEqual({toast: "n=1"});
+  expect(first.snapshot.view.title).toBe("count=1");
+  expect(first.snapshot.version).toBeGreaterThan(mounted.version);
+
+  const second = (await call("ui.page.event", {session: "s1", ticket: "host", interaction: {
+   generation: first.snapshot.generation, version: first.snapshot.version, eventId: "e2", key: "inc", actionId, values: {},
+  }})).result;
+  expect(second.status).toBe("accepted");
+  expect(second.result).toEqual({toast: "n=2"});
+  expect(second.snapshot.view.title).toBe("count=2");
+  expect(clicks).toBe(2);
+ } finally { conn.close(); }
+});
+
+test("mount rejects and cleans up if canceled or suspended synchronously during renderer.mount", async () => {
+ for (const transport of ["stream", "snapshot"] as const) {
+  const cancel = new AbortController();
+  const base = componentPage(() => createElement(View, {key: "root", title: "mounted"}));
+  const wrapped = {
+   ...base,
+   snapshotReadiness: transport === "snapshot" ? undefined : base.snapshotReadiness,
+   createRenderer: (host: Parameters<typeof base.createRenderer>[0]) => base.createRenderer({
+    ...host,
+    onRender: snapshot => { host.onRender?.(snapshot); cancel.abort(); },
+   }),
+  };
+  const { PageBridge } = await import("./page-bridge.ts");
+  const bridge = new PageBridge({home: wrapped}, {notify() {}} as any);
+  try {
+   await expect(bridge.call("mount", {session: "s1", transport, params: {contribution: "home"}}, cancel.signal)).rejects.toThrow("page operation canceled");
+   await expect(bridge.call("snapshot", {session: "s1"})).rejects.toThrow("unknown page session");
+  } finally { bridge.close(); }
+ }
+});
+
+test("pageResult snapshots array length so a mutating getter cannot expand output", async () => {
+ const frames: any[] = [];
+ const growing: unknown[] = [];
+ Object.defineProperty(growing, 0, {
+  enumerable: true,
+  get() {
+   if (growing.length < 10) growing.push("extra");
+   return "first";
+  },
+ });
+ const conn = connect({id: "grow", version: "1", ui: {home: componentPage(() =>
+  createElement(View, {key: "root", children: createElement(Section, {key: "main", children:
+   createElement(Button, {key: "write", title: "Write", action: callback(() => ({lines: {path: "f.ts", start: 1, lines: growing}}))})})}))}},
+  line => frames.push(JSON.parse(line)));
+ let seq = 0;
+ const call = async (method: string, params: unknown = {}) => {
+  const id = String(++seq);
+  conn.line(JSON.stringify({id, method, params}));
+  await conn.drain();
+  return frames.find(frame => frame.id === id).result;
+ };
+ try {
+  await call("initialize", {protocol: 1});
+  const snap = await call("ui.page.mount", {session: "g1", params: {contribution: "home"}});
+  const reply = await call("ui.page.event", {session: "g1", ticket: "host", interaction: {
+   generation: snap.generation, version: snap.version, eventId: "e1",
+   key: "write", actionId: snap.view.sections[0].items[0].action.id, values: {},
+  }});
+  expect(reply.status).toBe("accepted");
+  expect(reply.result.lines.lines).toEqual(["first"]);
+ } finally { conn.close(); }
+});
+
+test("mount, resume, and event reject when dispose or suspend lands while snapshot readiness resolves", async () => {
+ const { PageBridge } = await import("./page-bridge.ts");
+ const page = componentPage(() => createElement(View, {
+  key: "root",
+  children: createElement(Section, {
+   key: "main",
+   children: createElement(Button, { key: "act", title: "Act", action: callback(() => ({ toast: "ok" })) }),
+  }),
+ }));
+
+ // 1. Dispose landing in the microtask between snapshot settlement and mount continuation.
+ {
+  const bridge = new PageBridge({ home: page }, { notify() {} } as any);
+  try {
+   const mountPromise = bridge.call("mount", { session: "s-mount", transport: "snapshot", params: { contribution: "home" } });
+   await Promise.resolve();
+   await Promise.resolve();
+   await bridge.call("dispose", { session: "s-mount" });
+   await expect(mountPromise).rejects.toThrow("page operation canceled");
+   await expect(bridge.call("snapshot", { session: "s-mount" })).rejects.toThrow("unknown page session");
+  } finally { bridge.close(); }
+ }
+
+ // 2. Suspend landing right after mount snapshot settles must reject mount and clean up the session.
+ {
+  const bridge = new PageBridge({ home: page }, { notify() {} } as any);
+  try {
+   const mountPromise = bridge.call("mount", { session: "s-mount-sus", transport: "snapshot", params: { contribution: "home" } });
+   await Promise.resolve();
+   await Promise.resolve();
+   await bridge.call("suspend", { session: "s-mount-sus" });
+   await expect(mountPromise).rejects.toThrow("page operation canceled");
+   await expect(bridge.call("snapshot", { session: "s-mount-sus" })).rejects.toThrow("unknown page session");
+  } finally { bridge.close(); }
+ }
+
+ // 3. Dispose or suspend landing while resume's snapshot readiness resolves must reject resume.
+ {
+  const bridge = new PageBridge({ home: page }, { notify() {} } as any);
+  try {
+   await bridge.call("mount", { session: "s-res", transport: "snapshot", params: { contribution: "home" } });
+   await bridge.call("suspend", { session: "s-res" });
+   const resumePromise = bridge.call("resume", { session: "s-res" });
+   await bridge.call("dispose", { session: "s-res" });
+   await expect(resumePromise).rejects.toThrow("inactive page recovery");
+  } finally { bridge.close(); }
+ }
+
+ // 4. Dispose landing right after snapshot event finishes must reject rather than returning a disposed snapshot.
+ {
+  const bridge = new PageBridge({ home: page }, { notify() {} } as any);
+  try {
+   const snap = await bridge.call("mount", { session: "s-ev", transport: "snapshot", params: { contribution: "home" } }) as Snapshot;
+   const actionId = (snap.view.sections[0].items[0] as { action: { id: string } }).action.id;
+   const evPromise = bridge.call("event", {
+    session: "s-ev",
+    ticket: "host",
+    interaction: { generation: snap.generation, version: snap.version, eventId: "ev-1", key: "act", actionId, values: {} },
+   });
+   await Promise.resolve();
+   await Promise.resolve();
+   await bridge.call("dispose", { session: "s-ev" });
+   await expect(evPromise).rejects.toThrow(/canceled/);
+  } finally { bridge.close(); }
+ }
+});
+
+test("seeded interleavings across mount, event, suspend, resume, dispose, and cancel maintain session fencing", async () => {
+ const { PageBridge } = await import("./page-bridge.ts");
+ const nextRng = (seed: number) => {
+  let s = seed;
+  return (bound: number) => {
+   s ^= s << 13;
+   s ^= s >>> 17;
+   s ^= s << 5;
+   return (s >>> 0) % bound;
+  };
+ };
+
+ for (let seed = 1; seed <= 40; seed++) {
+  const rand = nextRng(seed);
+  const transport = seed % 2 === 0 ? "snapshot" : "stream";
+  const page = componentPage(() => createElement(View, {
+   key: "root",
+   children: createElement(Section, {
+    key: "main",
+    children: createElement(Button, { key: "act", title: "Act", action: callback(() => ({ toast: "ok" })) }),
+   }),
+  }));
+  const bridge = new PageBridge({ home: page }, { notify() {} } as any);
+  try {
+   let lastSnap: Snapshot | undefined;
+   let seq = 0;
+   const inFlight: Promise<unknown>[] = [];
+   for (let step = 0; step < 16; step++) {
+    const op = rand(6);
+    if (op === 0) {
+     const ac = new AbortController();
+     const p = bridge.call("mount", { session: "s", transport, params: { contribution: "home" } }, ac.signal)
+      .then(res => { lastSnap = res as Snapshot; }, () => {});
+     if (rand(3) === 0) ac.abort();
+     inFlight.push(p);
+    } else if (op === 1) {
+     inFlight.push(bridge.call("suspend", { session: "s" }).catch(() => {}));
+    } else if (op === 2) {
+     const ac = new AbortController();
+     const p = bridge.call("resume", { session: "s" }, ac.signal)
+      .then(res => { lastSnap = res as Snapshot; }, () => {});
+     if (rand(3) === 0) ac.abort();
+     inFlight.push(p);
+    } else if (op === 3 && lastSnap) {
+     const actionId = (lastSnap.view.sections[0].items[0] as { action: { id: string } }).action.id;
+     const ac = new AbortController();
+     const p = bridge.call("event", {
+      session: "s",
+      ticket: "host",
+      interaction: { generation: lastSnap.generation, version: lastSnap.version, eventId: `e-${++seq}`, key: "act", actionId, values: {} },
+     }, ac.signal).then(res => { lastSnap = (res as { snapshot: Snapshot }).snapshot; }, () => {});
+     if (rand(3) === 0) ac.abort();
+     inFlight.push(p);
+    } else if (op === 4) {
+     inFlight.push(bridge.call("dispose", { session: "s" }).catch(() => {}));
+    } else {
+     await Promise.resolve();
+    }
+   }
+   await Promise.all(inFlight);
+   // After a final dispose, no stale session can survive and a clean remount must always succeed.
+   await bridge.call("dispose", { session: "s" });
+   await expect(bridge.call("snapshot", { session: "s" })).rejects.toThrow("unknown page session");
+   const remounted = await bridge.call("mount", { session: "s", transport, params: { contribution: "home" } }) as Snapshot;
+   expect(remounted.rootKey).toBe("root");
+  } finally {
+   bridge.close();
+  }
+ }
+});
+
+test("PageBridge.close permanently fences post-close mounts while keeping dispose idempotent", async () => {
+ const { PageBridge } = await import("./page-bridge.ts");
+ let roots = 0;
+ const page = componentPage(() => {
+  roots++;
+  return createElement(View, { key: "root", title: "closed-fence" });
+ });
+ const bridge = new PageBridge({ home: page }, { notify() {} } as any);
+ const first = await bridge.call("mount", { session: "s1", params: { contribution: "home" } }) as Snapshot;
+ expect(first.rootKey).toBe("root");
+ expect(roots).toBe(1);
+
+ bridge.close();
+
+ await expect(bridge.call("mount", { session: "s2", params: { contribution: "home" } })).rejects.toThrow("page operation canceled");
+ await expect(bridge.call("snapshot", { session: "s1" })).rejects.toThrow();
+ await expect(bridge.call("resume", { session: "s1" })).rejects.toThrow();
+ await expect(bridge.call("dispose", { session: "s1" })).resolves.toEqual({});
+ expect(roots).toBe(1);
+
+ // Concurrent close racing an async root factory also fences late resurrection.
+ let releaseFactory!: () => void;
+ const factoryGate = new Promise<void>(resolve => { releaseFactory = resolve; });
+ let factoryRuns = 0;
+ const asyncPage = componentPage(async () => {
+  factoryRuns++;
+  await factoryGate;
+  return createElement(View, { key: "root", title: "late" });
+ });
+ const racing = new PageBridge({ home: asyncPage }, { notify() {} } as any);
+ const pendingMount = racing.call("mount", { session: "race", params: { contribution: "home" } });
+ await Promise.resolve();
+ racing.close();
+ releaseFactory();
+ await expect(pendingMount).rejects.toThrow("page operation canceled");
+ await expect(racing.call("mount", { session: "race-2", params: { contribution: "home" } })).rejects.toThrow("page operation canceled");
+ expect(factoryRuns).toBe(1);
+});
+
+

@@ -24,6 +24,9 @@ type MethodFunc func(ctx context.Context, params json.RawMessage) (any, error)
 // wire.ConnectorThreadPage): params that do not decode are refused.
 func Method[P, R any](f func(ctx context.Context, p P) (R, error)) MethodFunc {
 	return func(ctx context.Context, raw json.RawMessage) (any, error) {
+		if f == nil {
+			return nil, UnknownMethod("")
+		}
 		var p P
 		if len(raw) > 0 {
 			if err := json.Unmarshal(raw, &p); err != nil {
@@ -51,7 +54,7 @@ func (m Methods) For(contributions ...string) Handler {
 			return nil, NoContribution(c)
 		}
 		f, ok := m[method]
-		if !ok {
+		if !ok || f == nil {
 			return nil, UnknownMethod(method)
 		}
 		return f(ctx, params)
@@ -69,6 +72,11 @@ const ConnectorNamespace = "connector"
 // and the optional repo.describe and repo.pr_status (schema/extension/repository.schema.json), with the repository_providers item's id as the
 // contribution. A provider answers them with ext.Methods under this namespace.
 const RepositoryNamespace = "repo"
+
+// DeployNamespace is the deployment_verifiers extension point's: the manager asks deploy.check
+// (schema/extension/deployment.schema.json), with the deployment_verifiers item's id as the contribution.
+// A verifier answers it with ext.Methods under this namespace.
+const DeployNamespace = "deploy"
 
 // OffloadNamespace is the disk_offload extension point's: the manager asks offload.inventory, offload.run, offload.job
 // and the optional offload.cancel (schema/extension/offload.schema.json), with the disk_offload item's id as the
@@ -161,13 +169,20 @@ func (h *Hub) GhToken(ctx context.Context, p wire.ConnectorGhTokenParams) (strin
 }
 
 // ChannelNamespace is the channel extension point's (docs/extensions/channels.md "4. Contributing a channel"): the hub calls
-// channel.send, channel.typing and channel.edit; the program calls ChannelReceive and ChannelStatus.
+// channel.send, channel.typing and channel.edit; the program calls ChannelReceive, ChannelPress
+// and ChannelStatus.
 const ChannelNamespace = "channel"
 
 // ChannelReceive hands the hub one of the owner's messages (only the owner's); it returns once the hub has it, not
 // after the turn. The same message id again is taken once.
 func (h *Hub) ChannelReceive(ctx context.Context, contribution string, m wire.ChannelMessage) error {
 	return h.Call(ctx, ChannelNamespace+".receive", wire.ChannelReceiveParams{Contribution: contribution, Message: m}, nil)
+}
+
+// ChannelPress reports that the owner pressed a button of a question (wire.ChannelSendParams.Ask) and answers what to show
+// them. The hub decides whether the press counts. Call it once for each press: one that failed may have counted.
+func (h *Hub) ChannelPress(ctx context.Context, p wire.ChannelPressParams) (wire.ChannelPressResult, error) {
+	return callHub[wire.ChannelPressResult](ctx, h, "channel.press", p)
 }
 
 // ChannelStatus says how a channel without a connector is doing (wire.ChannelState*).
@@ -178,6 +193,10 @@ func (h *Hub) ChannelStatus(ctx context.Context, p wire.ChannelStatusParams) err
 // CannotSend is channel.send's error while there is nowhere to send to yet (before the owner's first message): the
 // hub does not try again.
 func CannotSend(why string) error { return &Error{Code: wire.ChannelErrorCodeCannotSend, Message: why} }
+
+// NoButtons is channel.send's error for a question whose buttons the chat app turned down, when nothing was sent: the hub
+// asks it in text instead. Never answer it when the message may have arrived.
+func NoButtons(why string) error { return &Error{Code: wire.ChannelErrorCodeNoButtons, Message: why} }
 
 // The knowledge base (docs/extensions/extensions.md "Knowledge base RPC"): the permission kb.read (kb.write for KBUpdate,
 // KBPutRecording and KBPutDoc) in the manifest's permissions.hub, granted by the user. The recording enhancement calls

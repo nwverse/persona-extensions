@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildWebBundle } from "@persona/extension/web-bundle";
@@ -65,3 +66,46 @@ test("the build adapter rejects unsupported output and enforces generated page a
   for (let index = 0; index < WEB_BUNDLE_FILES_MOST; index++) writeFileSync(join(assets, `${index}.js`), "");
   expect(() => buildWebBundle(root, page)).toThrow("Too many");
 });
+
+test("the build adapter rejects hardlinks, FIFOs, excessive nesting depth and excessive empty directories", () => {
+  const linkedRoot = output();
+  const outside = output();
+  writeFileSync(join(linkedRoot, page.entry), "<main/>");
+  writeFileSync(join(outside, "shared.js"), "export const v = 1;");
+  linkSync(join(outside, "shared.js"), join(linkedRoot, "shared.js"));
+  expect(() => buildWebBundle(linkedRoot, page)).toThrow("regular file");
+
+  if (process.platform !== "win32") {
+    const fifoRoot = output();
+    writeFileSync(join(fifoRoot, page.entry), "<main/>");
+    const mk = spawnSync("mkfifo", [join(fifoRoot, "pipe.js")], { timeout: 2000 });
+    expect(mk.status).toBe(0);
+    expect(() => buildWebBundle(fifoRoot, page)).toThrow("regular file");
+  }
+
+  const deepRoot = output();
+  writeFileSync(join(deepRoot, page.entry), "<main/>");
+  let current = deepRoot;
+  for (let i = 0; i < 70; i++) {
+    current = join(current, `d${i}`);
+    mkdirSync(current);
+  }
+  expect(() => buildWebBundle(deepRoot, page)).toThrow("nesting");
+
+  const wideRoot = output();
+  writeFileSync(join(wideRoot, page.entry), "<main/>");
+  for (let i = 0; i < 1030; i++) mkdirSync(join(wideRoot, `dir${i}`));
+  expect(() => buildWebBundle(wideRoot, page)).toThrow("directories");
+
+  // Symlinked root directory is rejected; zero-byte assets remain valid.
+  const targetRoot = output();
+  writeFileSync(join(targetRoot, page.entry), "<main/>");
+  writeFileSync(join(targetRoot, "empty.js"), "");
+  const bundleWithEmpty = buildWebBundle(targetRoot, page);
+  expect(bundleWithEmpty.files.find(file => file.path === "empty.js")?.bytes).toBe(0);
+  const linkParent = output();
+  const rootLink = join(linkParent, "linked-root");
+  symlinkSync(targetRoot, rootLink, "dir");
+  expect(() => buildWebBundle(rootLink, page)).toThrow("output directory");
+});
+

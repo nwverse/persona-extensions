@@ -1,6 +1,9 @@
 package ext
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 )
@@ -85,6 +88,70 @@ func TestMergeOwnerLedgerTaskLifecycleWins(t *testing.T) {
 	}
 }
 
+func TestOwnerRowFromPersonalKeepsProjectAndCancellation(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	item := PersonalTodo{
+		ID: "p1", Title: "Canceled milk", Project: "weather", DoneAt: &now,
+		CancelledAt: &now, CancelledReason: "no longer needed", DoneBy: "review",
+		DoneReason: "no longer needed", ReopenedAt: &now,
+	}
+	row := ownerRowFromPersonal(item)
+	if row.Domain != OwnerLedgerDomainPersonal {
+		t.Fatalf("domain = %q", row.Domain)
+	}
+	if row.Project != "weather" {
+		t.Errorf("project = %q, want weather", row.Project)
+	}
+	if row.CancelledAt == nil || !row.CancelledAt.Equal(now) {
+		t.Errorf("cancelled_at = %v, want %v", row.CancelledAt, now)
+	}
+}
+
+func TestMergePersonalFillsMissingProjectAndCancellation(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	rows := MergeOwnerLedger(
+		[]TaskSummary{{ID: "shared_1", Title: "Task"}},
+		[]PersonalTodo{{ID: "shared_1", Project: "weather", CancelledAt: &now}},
+	)
+	if len(rows) != 1 {
+		t.Fatalf("want one row, got %d", len(rows))
+	}
+	row := rows[0]
+	if row.Project != "weather" {
+		t.Errorf("project = %q, want weather", row.Project)
+	}
+	if row.CancelledAt == nil || !row.CancelledAt.Equal(now) {
+		t.Errorf("cancelled_at = %v, want %v", row.CancelledAt, now)
+	}
+
+	// The task side stays authoritative when it already carries the value.
+	taskCanceled := now.Add(time.Hour)
+	rows = MergeOwnerLedger(
+		[]TaskSummary{{ID: "shared_2", Title: "Task", Project: "core", CancelledAt: taskCanceled}},
+		[]PersonalTodo{{ID: "shared_2", Project: "weather", CancelledAt: &now}},
+	)
+	if rows[0].Project != "core" || rows[0].CancelledAt == nil || !rows[0].CancelledAt.Equal(taskCanceled) {
+		t.Fatalf("task lifecycle must win: %+v", rows[0])
+	}
+}
+
+// TestPersonalTodoOldServerOmitsOutcomeFields: a hub that does not project the new
+// fields decodes them as absent, and the ledger keeps the old behavior (no cancellation).
+func TestPersonalTodoOldServerOmitsOutcomeFields(t *testing.T) {
+	raw := []byte(`{"id":"old","title":"Milk","created_at":"2026-12-20T10:00:00Z","updated_at":"2026-12-20T10:00:00Z","done_at":"2026-12-20T11:00:00Z"}`)
+	var item PersonalTodo
+	if err := json.Unmarshal(raw, &item); err != nil {
+		t.Fatal(err)
+	}
+	if item.Project != "" || item.CancelledAt != nil || item.DoneBy != "" || item.ReopenedAt != nil {
+		t.Fatalf("new fields must stay zero when omitted: %+v", item)
+	}
+	row := ownerRowFromPersonal(item)
+	if row.CancelledAt != nil {
+		t.Fatalf("old server must not invent cancellation: %+v", row)
+	}
+}
+
 func TestIsAskOwnerID(t *testing.T) {
 	for id, want := range map[string]bool{
 		"todo_ask_1": true,
@@ -96,5 +163,142 @@ func TestIsAskOwnerID(t *testing.T) {
 		if got := isAskOwnerID(id); got != want {
 			t.Errorf("isAskOwnerID(%q)=%v want %v", id, got, want)
 		}
+	}
+}
+
+func TestOpenOwnerTodosExcludesCancelledRows(t *testing.T) {
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	rows := []OwnerLedgerRow{
+		{ID: "open_1", Title: "Open task"},
+		{ID: "cancelled_only", Title: "Cancelled task", CancelledAt: &now},
+		{ID: "done_only", Title: "Done task", DoneAt: &now},
+		{ID: "ask_cancelled", Title: "Cancelled ask", AskPending: true, CancelledAt: &now},
+		{ID: "ask_open", Title: "Open ask", AskPending: true},
+		{ID: "blank_title", Title: "   "},
+	}
+	got := OpenOwnerTodos(rows)
+	if len(got) != 2 {
+		t.Fatalf("len=%d want 2: %+v", len(got), got)
+	}
+	if got[0].ID != "open_1" || got[0].Ask != nil {
+		t.Fatalf("got[0]=%+v, want open_1 without Ask", got[0])
+	}
+	if got[1].ID != "ask_open" || got[1].Ask == nil {
+		t.Fatalf("got[1]=%+v, want ask_open with Ask", got[1])
+	}
+}
+
+func TestMergeOwnerLedgerDeduplicatesRepeatedTaskIDs(t *testing.T) {
+	t1 := time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC)
+	t2 := t1.Add(time.Minute)
+	tasks := []TaskSummary{
+		{ID: "shared", Title: "Older title", UpdatedAt: t1},
+		{ID: "mid", Title: "Middle", UpdatedAt: t1},
+		{ID: "shared", Title: "Fresher title", UpdatedAt: t2},
+		{ID: "stale_repeat", Title: "Newest", UpdatedAt: t2},
+		{ID: "stale_repeat", Title: "Stale", UpdatedAt: t1},
+	}
+	personal := []PersonalTodo{
+		{ID: "shared", Section: "today", Notes: "personal note"},
+	}
+	rows := MergeOwnerLedger(tasks, personal)
+	wantIDs := []string{"shared", "mid", "stale_repeat"}
+	if len(rows) != len(wantIDs) {
+		t.Fatalf("len=%d want %d: %+v", len(rows), len(wantIDs), rows)
+	}
+	for i, want := range wantIDs {
+		if rows[i].ID != want {
+			t.Fatalf("order[%d]=%q want %q", i, rows[i].ID, want)
+		}
+	}
+	if rows[0].Title != "Fresher title" || rows[0].Section != "today" || rows[0].Notes != "personal note" {
+		t.Fatalf("shared row not deduplicated/merged cleanly: %+v", rows[0])
+	}
+	if rows[2].Title != "Newest" {
+		t.Fatalf("stale duplicate regressed fresher task snapshot: %+v", rows[2])
+	}
+}
+
+func TestReadOwnerLedgerRejectsRepeatedCursor(t *testing.T) {
+	t.Run("immediate_repeat", func(t *testing.T) {
+		calls := 0
+		_, err := ReadOwnerLedger(context.Background(), OwnerLedgerSource{
+			Tasks: func(_ context.Context, o ListTasksOptions) (TaskListResult, error) {
+				calls++
+				if calls > 5 {
+					return TaskListResult{}, errors.New("test safety cap exceeded")
+				}
+				return TaskListResult{
+					Tasks:             []TaskSummary{{ID: "t1", Title: "One"}},
+					NextCursor:        "cur_loop",
+					OwnerRowsIncluded: true,
+				}, nil
+			},
+			Personal: func(context.Context) (PersonalTodoListResult, error) {
+				t.Error("personal must not be called after repeated cursor")
+				return PersonalTodoListResult{}, nil
+			},
+		}, OwnerLedgerOptions{})
+		if err == nil || calls > 2 {
+			t.Fatalf("want repeated-cursor error within 2 calls, got calls=%d err=%v", calls, err)
+		}
+	})
+
+	t.Run("multi_page_cycle", func(t *testing.T) {
+		calls := 0
+		_, err := ReadOwnerLedger(context.Background(), OwnerLedgerSource{
+			Tasks: func(_ context.Context, o ListTasksOptions) (TaskListResult, error) {
+				calls++
+				if calls > 5 {
+					return TaskListResult{}, errors.New("test safety cap exceeded")
+				}
+				switch o.Cursor {
+				case "":
+					return TaskListResult{Tasks: []TaskSummary{{ID: "t1", Title: "One"}}, NextCursor: "c1", OwnerRowsIncluded: true}, nil
+				case "c1":
+					return TaskListResult{Tasks: []TaskSummary{{ID: "t2", Title: "Two"}}, NextCursor: "c2", OwnerRowsIncluded: true}, nil
+				default:
+					return TaskListResult{Tasks: []TaskSummary{{ID: "t3", Title: "Three"}}, NextCursor: "c1", OwnerRowsIncluded: true}, nil
+				}
+			},
+		}, OwnerLedgerOptions{})
+		if err == nil || calls > 3 {
+			t.Fatalf("want cursor-cycle error within 3 calls, got calls=%d err=%v", calls, err)
+		}
+	})
+}
+
+func TestReadOwnerLedgerShortCircuitsOnUnhonoredPage(t *testing.T) {
+	taskCalls := 0
+	legacyCalls := 0
+	res, err := ReadOwnerLedger(context.Background(), OwnerLedgerSource{
+		Tasks: func(_ context.Context, o ListTasksOptions) (TaskListResult, error) {
+			taskCalls++
+			if taskCalls > 3 {
+				return TaskListResult{}, errors.New("too many unhonored pages")
+			}
+			return TaskListResult{
+				Tasks:             []TaskSummary{{ID: "old", Title: "Old"}},
+				NextCursor:        "page2",
+				OwnerRowsIncluded: false,
+			}, nil
+		},
+		Personal: func(context.Context) (PersonalTodoListResult, error) {
+			t.Error("personal must not be called on unhonored fallback")
+			return PersonalTodoListResult{}, nil
+		},
+		Todos: func(_ context.Context, _ ListTodosOptions) (TodoListResult, error) {
+			legacyCalls++
+			return TodoListResult{Todos: []Todo{{ID: "leg1", Title: "Legacy"}}}, nil
+		},
+	}, OwnerLedgerOptions{LegacyFallback: true})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if taskCalls != 1 || legacyCalls != 1 {
+		t.Fatalf("got taskCalls=%d legacyCalls=%d, want 1 and 1", taskCalls, legacyCalls)
+	}
+	if res.Dual || len(res.Rows) != 1 || res.Rows[0].ID != "leg1" {
+		t.Fatalf("unexpected fallback result: %+v", res)
 	}
 }

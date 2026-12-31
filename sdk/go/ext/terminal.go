@@ -64,6 +64,9 @@ func (f TerminalFuncs) Close(ctx context.Context, p wire.TerminalCloseParams) er
 // HandleTerminal builds an ext.Handler for TerminalNamespace ("terminal") backed by h.
 // Register it on ext.Options.Namespaces[ext.TerminalNamespace].
 func HandleTerminal(h TerminalHandler) Handler {
+	if h == nil {
+		h = TerminalFuncs{}
+	}
 	return Methods{
 		"open": Method(func(ctx context.Context, p wire.TerminalOpenParams) (wire.TerminalOpenResult, error) {
 			if p.SessionID == "" || p.Target == "" || p.Cols < 1 || p.Rows < 1 {

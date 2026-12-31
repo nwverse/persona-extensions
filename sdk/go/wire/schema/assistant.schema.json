@@ -125,6 +125,10 @@
           "type": "string",
           "description": "The non-main space slug for a space conversation; omitted for the main conversation and direction-leader conversations, whose space is empty even when they plan work for a space."
         },
+        "space_domain": {
+          "type": "string",
+          "description": "The Hub-resolved memory domain of space (work, life, health, or general): explicit domain when set, health for the built-in health space, and work for other named spaces; omitted for the main conversation, for direction-leader conversations, or on older hubs."
+        },
         "project": {
           "type": "string",
           "description": "The bound knowledge-base project slug of a direction-leader conversation; omitted for the main conversation and ordinary conversations without that binding."
@@ -222,6 +226,10 @@
         "space": {
           "type": "string",
           "description": "The non-main space slug; omitted for the main conversation and direction-leader conversations, whose space is empty."
+        },
+        "space_domain": {
+          "type": "string",
+          "description": "The Hub-resolved memory domain of space (work, life, health, or general): explicit domain when set, health for the built-in health space, and work for other named spaces; omitted when space is empty, not found, or on older hubs."
         },
         "project": {
           "type": "string",
@@ -324,6 +332,14 @@
         "own_text": {
           "type": "string",
           "description": "With pasted: the message without the pasted parts; absent when nothing else is left."
+        },
+        "origin": {
+          "$ref": "#/$defs/AssistantMessageOrigin",
+          "description": "Where the message actually came from as recorded by the hub when accepted: human_direct (owner-direct input verified by durable hub receipts, including hub-authenticated channel owner sends), channel_human (a human sender on an external chat channel, which in a group chat may be someone other than the owner and must not be equated with human_direct), channel_bot, assistant_event, alert, a2a_relay, system_snapshot, or cron. Omitted when not known for certain; readers must treat an omitted value as unverified rather than defaulting to human_direct. When a human message carries an injected context block, origin describes the message itself while the injected block remains separated from text."
+        },
+        "sender_kind": {
+          "$ref": "#/$defs/AssistantMessageSenderKind",
+          "description": "Who produced the message: human, bot, agent, or system. Omitted when not known for certain; readers must never default an omitted value to human."
         }
       },
       "required": [
@@ -344,6 +360,29 @@
       "type": "string",
       "enum": [
         "voice"
+      ]
+    },
+    "AssistantMessageOrigin": {
+      "type": "string",
+      "enum": [
+        "human_direct",
+        "channel_human",
+        "channel_bot",
+        "assistant_event",
+        "alert",
+        "a2a_relay",
+        "system_snapshot",
+        "cron"
+      ]
+    },
+    "AssistantMessageSenderKind": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": [
+        "human",
+        "bot",
+        "agent",
+        "system"
       ]
     },
     "AssistantPastedKind": {
@@ -450,6 +489,7 @@
     },
     "AssistantEntryNullableTime": {
       "x-untagged": true,
+      "x-json-value": true,
       "description": "An RFC 3339 expiry timestamp, or null when absent.",
       "oneOf": [
         {
@@ -463,6 +503,7 @@
     },
     "AssistantEntryNullableBool": {
       "x-untagged": true,
+      "x-json-value": true,
       "description": "Whether the choice is reversible; null means unknown.",
       "oneOf": [
         {

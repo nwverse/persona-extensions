@@ -1,0 +1,136 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "people_lookup.schema.json",
+  "title": "People lookup provider protocol",
+  "description": "The people_lookup extension point's calls (version 1; docs/extensions/extensions.md \"Looking up people\"): the apps ask the manager to resolve exact, unambiguous person identifiers in message text into inline person pills and to load an on-demand profile card when clicked. The manager asks enabled, running providers in deterministic order (by extension id then contribution id) with positive/negative TTL caching and in-flight coalescing, and rewrites every avatar reference into the manager's /api/v1/avatars/{source}/{value} proxy path.",
+  "x-side": "plugin",
+  "x-methods": {
+    "people_lookup.resolve": {"from": "hub", "params": "PeopleLookupResolveParams", "result": "PeopleLookupResolveResult"},
+    "people_lookup.card": {"from": "hub", "params": "PeopleLookupCardParams", "result": "PeopleLookupCardResult"}
+  },
+  "$defs": {
+    "PeopleLookupPersonID": {
+      "description": "A provider-scoped stable person identifier returned by people_lookup.resolve and requested by people_lookup.card.",
+      "type": "string",
+      "x-id": "PeopleLookupPersonID",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "PeopleLookupUserID": {
+      "description": "The target messaging user identifier carried by an open_chat card action.",
+      "type": "string",
+      "x-id": "PeopleLookupUserID",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "PeopleLookupField": {
+      "description": "One labeled attribute shown on a person's profile card (for example department, team, company, location, email, bio).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "label": {"type": "string", "minLength": 1, "maxLength": 40},
+        "value": {"type": "string", "minLength": 1, "maxLength": 300}
+      },
+      "required": ["label", "value"]
+    },
+    "PeopleLookupActionKind": {
+      "description": "The safe action kind a profile card button represents: open_url opens an https external page, copy_id copies a value to the clipboard, and open_chat opens a direct conversation in a messaging source when supported.",
+      "type": "string",
+      "enum": ["open_url", "copy_id", "open_chat"],
+      "x-enum": "closed"
+    },
+    "PeopleLookupAction": {
+      "description": "One safe action offered on a person's profile card.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"$ref": "#/$defs/PeopleLookupActionKind"},
+        "label": {"type": "string", "minLength": 1, "maxLength": 40},
+        "url": {"type": "string", "maxLength": 2048},
+        "value": {"type": "string", "maxLength": 256},
+        "messaging_source": {"type": "string", "maxLength": 64},
+        "user_id": {"$ref": "#/$defs/PeopleLookupUserID"}
+      },
+      "required": ["kind", "label"]
+    },
+    "PeopleLookupMatch": {
+      "description": "One exact, unambiguous person match returned by people_lookup.resolve.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "query": {"type": "string", "minLength": 1, "maxLength": 128, "description": "The exact candidate identifier from params.queries that matched."},
+        "id": {"$ref": "#/$defs/PeopleLookupPersonID"},
+        "name": {"type": "string", "minLength": 1, "maxLength": 120, "description": "Human display name shown in the inline pill and card header."},
+        "handle": {"type": "string", "maxLength": 120, "description": "Optional handle, login, or account prefix shown as secondary identity."},
+        "subtitle": {"type": "string", "maxLength": 160, "description": "Optional short subtitle such as title, department, or company."},
+        "avatar_ref": {"type": "string", "maxLength": 2048, "description": "Optional https image URL, messaging media/... path, or connector media ref; the manager rewrites it to /api/v1/avatars/... before returning to clients."},
+        "avatar_account": {"type": "string", "maxLength": 128, "description": "Optional messaging account id required to fetch a multi-account messaging media/... avatar_ref."},
+        "url": {"type": "string", "maxLength": 2048, "description": "Optional https profile link."},
+        "source_label": {"type": "string", "maxLength": 40, "description": "Optional short source badge label; falls back to the contribution's manifest name."},
+        "card_fields": {"type": "array", "maxItems": 8, "items": {"$ref": "#/$defs/PeopleLookupField"}},
+        "actions": {"type": "array", "maxItems": 4, "items": {"$ref": "#/$defs/PeopleLookupAction"}},
+        "has_card": {"type": "boolean", "description": "True when people_lookup.card can fetch richer on-demand profile details."}
+      },
+      "required": ["query", "id", "name"]
+    },
+    "PeopleLookupResolveParams": {
+      "description": "people_lookup.resolve's parameters: a bounded batch of deduplicated candidate identifiers. Providers must return only exact, unambiguous matches.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "contribution": {"$ref": "manifest.schema.json#/$defs/PeopleLookupContributionID"},
+        "queries": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 30,
+          "items": {"type": "string", "minLength": 1, "maxLength": 128}
+        },
+        "ui_lang": {"type": "string", "maxLength": 35}
+      },
+      "required": ["contribution", "queries"]
+    },
+    "PeopleLookupResolveResult": {
+      "description": "What people_lookup.resolve answers: only the exact unique matches among the requested queries.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "matches": {
+          "type": "array",
+          "maxItems": 30,
+          "items": {"$ref": "#/$defs/PeopleLookupMatch"}
+        }
+      },
+      "required": ["matches"]
+    },
+    "PeopleLookupCardParams": {
+      "description": "people_lookup.card's parameters: fetch the full profile card for one resolved person id.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "contribution": {"$ref": "manifest.schema.json#/$defs/PeopleLookupContributionID"},
+        "id": {"$ref": "#/$defs/PeopleLookupPersonID"},
+        "ui_lang": {"type": "string", "maxLength": 35}
+      },
+      "required": ["contribution", "id"]
+    },
+    "PeopleLookupCardResult": {
+      "description": "What people_lookup.card answers: found false when the person no longer exists or cannot be read.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "found": {"type": "boolean"},
+        "id": {"$ref": "#/$defs/PeopleLookupPersonID"},
+        "name": {"type": "string", "maxLength": 120},
+        "handle": {"type": "string", "maxLength": 120},
+        "subtitle": {"type": "string", "maxLength": 160},
+        "avatar_ref": {"type": "string", "maxLength": 2048},
+        "avatar_account": {"type": "string", "maxLength": 128},
+        "url": {"type": "string", "maxLength": 2048},
+        "source_label": {"type": "string", "maxLength": 40},
+        "card_fields": {"type": "array", "maxItems": 12, "items": {"$ref": "#/$defs/PeopleLookupField"}},
+        "actions": {"type": "array", "maxItems": 6, "items": {"$ref": "#/$defs/PeopleLookupAction"}}
+      },
+      "required": ["found"]
+    }
+  }
+}

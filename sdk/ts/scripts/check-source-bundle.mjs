@@ -31,7 +31,7 @@ const reject = code => { throw Object.assign(new Error(code), { code }); };
 const object = value => value !== null && typeof value === "object" && !Array.isArray(value);
 
 function relativePath(path) {
-  return typeof path === "string" && path.length > 0 && !isAbsolute(path)
+  return typeof path === "string" && path.length > 0 && !isAbsolute(path) && !/^[A-Za-z]:/.test(path)
     && !/[\\\x00\r\n]/.test(path) && path.split("/").every(part => part && part !== "." && part !== "..");
 }
 
@@ -48,7 +48,7 @@ function readContained(root, relative, limit) {
     if (parent === current) break;
     current = parent;
   }
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
     const stat = fstatSync(fd);
     if (!stat.isFile()) reject("FILE_TYPE");

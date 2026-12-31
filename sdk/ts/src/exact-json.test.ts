@@ -60,7 +60,82 @@ test("the opt-in leaves the two-argument Handler, legacy Number, initialization 
   expect(arities).toEqual([2, 2, 2, 2, 2]);
   conn.line('{"event":"exact.changed","params":{"n":1.0}}');
   await Promise.resolve(); await Promise.resolve();
-  expect(eventCall).toBeUndefined();
+  expect(Object.isFrozen(eventCall)).toBe(true);
+  expect((eventCall as ExactCall).rawParams).toBe('{"n":1.0}');
+  expect((eventCall as ExactCall).params?.field("n")?.raw).toBe("1.0");
+  await conn.shutdown();
+});
+
+test("branded namespace notifications receive frozen exact raw params without changing legacy or no-reply behavior", async () => {
+  const exactEvents: Array<{ method: string; legacy: unknown; call: ExactCall | undefined; arity: number; frozen: boolean }> = [];
+  const legacyEvents: Array<{ method: string; legacy: unknown; arity: number }> = [];
+  const marker = Symbol.for("@persona/extension.exactParams");
+  const legacy: Handler = function (method, params) {
+    legacyEvents.push({ method, legacy: params, arity: arguments.length });
+  };
+  const inherited: Handler = function (method, params) {
+    legacyEvents.push({ method, legacy: params, arity: arguments.length });
+  };
+  Object.setPrototypeOf(inherited, Object.create(Function.prototype, { [marker]: { value: true } }));
+  const accessor: Handler = function (method, params) {
+    legacyEvents.push({ method, legacy: params, arity: arguments.length });
+  };
+  Object.defineProperty(accessor, marker, { get() { throw new Error("must not invoke marker getter"); } });
+
+  const { conn, frames, rawCall } = harness({
+    id: "example",
+    version: "1",
+    namespaces: {
+      error_reports: withExactParams(function (method, params, call) {
+        if (method === "fail") throw new Error("boom");
+        exactEvents.push({ method, legacy: params, call, arity: arguments.length, frozen: Object.isFrozen(call) });
+      }),
+      legacy,
+      inherited,
+      accessor,
+    },
+  });
+
+  // Uninitialized notifications must not dispatch.
+  conn.line('{"event":"error_reports.deliver","params":{"count":9007199254740993}}');
+  conn.line('{"event":"legacy.deliver","params":{"count":1}}');
+  await Promise.resolve(); await Promise.resolve();
+  expect(exactEvents).toEqual([]);
+  expect(legacyEvents).toEqual([]);
+
+  await rawCall('{"id":"init","method":"initialize","params":{"protocol":1}}');
+  const initFrames = frames.length;
+
+  conn.line('{"event":"error_reports.deliver","params":{"count":9007199254740993}}');
+  conn.line('{"event":"error_reports.deliver","params":{"count":1},"pa\\u0072ams":{"count":9223372036854775807}}');
+  conn.line('{"event":"error_reports.deliver","params":{},"params":null}');
+  conn.line('{"event":"error_reports.deliver"}');
+  conn.line('{"event":"error_reports.fail","params":{"count":1}}');
+  conn.line('{"event":"error_reports.deliver","params":{"pad":"' + "x".repeat((8 << 20) + 1) + '"}}');
+  conn.line('{"event":"legacy.deliver","params":{"count":9007199254740993}}');
+  conn.line('{"event":"inherited.deliver","params":{"count":1}}');
+  conn.line('{"event":"accessor.deliver","params":{"count":1}}');
+  conn.line('{"event":"unscoped","params":{"count":1}}');
+  conn.line('{"event":"rpc.cancel","params":{"id":"missing"}}');
+  await new Promise(resolve => setTimeout(resolve, 10));
+
+  expect(frames).toHaveLength(initFrames);
+  expect(exactEvents).toHaveLength(4);
+  expect(exactEvents[0].arity).toBe(3);
+  expect(exactEvents[0].frozen).toBe(true);
+  expect(exactEvents[0].call?.rawParams).toBe('{"count":9007199254740993}');
+  expect(exactEvents[0].call?.params?.field("count")?.int64()).toBe(9007199254740993n);
+  expect(exactEvents[1].call?.rawParams).toBe('{"count":9223372036854775807}');
+  expect(exactEvents[1].call?.params?.field("count")?.int64()).toBe(9223372036854775807n);
+  expect(exactEvents[2].call?.rawParams).toBe("null");
+  expect(exactEvents[2].call?.params?.raw).toBe("null");
+  expect(exactEvents[3].call?.rawParams).toBeUndefined();
+  expect(exactEvents[3].call?.params).toBeUndefined();
+  expect(legacyEvents).toEqual([
+    { method: "deliver", legacy: { count: JSON.parse("9007199254740993") }, arity: 2 },
+    { method: "deliver", legacy: { count: 1 }, arity: 2 },
+    { method: "deliver", legacy: { count: 1 }, arity: 2 },
+  ]);
   await conn.shutdown();
 });
 
@@ -117,3 +192,30 @@ test("deep unknown fields are scanned iteratively and special keys cannot pollut
   expect(Object.isFrozen(ExactJSON.parse("1"))).toBe(true);
   await conn.shutdown();
 });
+
+test("inherited and accessor exact-params markers leave legacy namespace dispatch unchanged", async () => {
+  const marker = Symbol.for("@persona/extension.exactParams");
+  for (const accessor of [false, true]) {
+    const arities: number[] = [];
+    const handler: Handler = function (_method, params) {
+      arities.push(arguments.length);
+      return params;
+    };
+    if (accessor) {
+      Object.defineProperty(handler, marker, { get() { throw new Error("must not invoke marker getter"); } });
+    } else {
+      Object.setPrototypeOf(handler, Object.create(Function.prototype, { [marker]: { value: true } }));
+    }
+    const { conn, rawCall } = harness({ id: "example", version: "1", namespaces: { legacy: handler } });
+    try {
+      await rawCall('{"id":"init","method":"initialize","params":{"protocol":1}}');
+      const reply = await rawCall('{"id":"call","method":"legacy.get","params":{"n":1}}');
+      expect(reply.error).toBeUndefined();
+      expect(reply.result).toEqual({ n: 1 });
+      expect(arities).toEqual([2]);
+    } finally {
+      await conn.shutdown();
+    }
+  }
+});
+

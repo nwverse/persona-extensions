@@ -42,7 +42,7 @@ func TestStripAssistantFieldsForPageDropsOtherAndMalformedTargets(t *testing.T) 
 		"HTTPS://session/machine-1/session-1",
 		"http://session/machine-1/session-1",
 		"mailto:user@example.com",
-		"persona://kb/projects/notes.md",
+		"persona://kb/unknown/notes.md",
 		"persona://file/machine-1/%2Fetc%2Fhosts",
 		"persona://session",
 		"persona://session/only-one-segment",
@@ -151,5 +151,34 @@ func TestStripAssistantFieldsForPageDropsHTTPSLookalikeInNestedSlots(t *testing.
 	}
 	if err := CheckView(&v); err != nil {
 		t.Fatalf("CheckView failed after stripping: %v", err)
+	}
+}
+
+func TestExtensionPageNavigation19(t *testing.T) {
+	valid := []string{"persona://open/persona/chat-1"}
+	for _, kind := range KBKinds {
+		for _, prefix := range []string{"persona://open/kb/", "persona://kb/"} {
+			valid = append(valid, prefix+kind+"/folder%2Fsub/item")
+		}
+	}
+	for _, target := range valid {
+		if err := CheckExtensionOpen(target); err != nil {
+			t.Errorf("%q: %v", target, err)
+		}
+		if CheckAgentPageOpen(target) == nil {
+			t.Errorf("Agent page accepted %q", target)
+		}
+	}
+	for _, path := range []string{
+		"open/persona/new", "open/persona/%6Eew", "open/persona/", "open/persona/a/b",
+		"open/persona/a%2Fb", "open/persona/a?", "open/persona/a#",
+		"open/persona/a?manager=other", "open/persona/a#item", "open/persona/%FF",
+		"open/kb/docs/a%2F..%2Fb", "kb/docs/a//b", "kb/docs/", "open/kb/unknown/a",
+		"open/kb/docs/a?hub=other", "kb/docs/a#item", "kb/docs/%00", "kb/docs/%5C",
+		"task/a%2Fb", "session/m/a%2Fb", "open/settings/profile",
+	} {
+		if CheckExtensionOpen("persona://"+path) == nil {
+			t.Errorf("accepted %q", path)
+		}
 	}
 }

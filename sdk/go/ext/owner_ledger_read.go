@@ -1,6 +1,9 @@
 package ext
 
-import "context"
+import (
+	"context"
+	"errors"
+)
 
 // OwnerLedgerOptions configures ReadOwnerLedger.
 type OwnerLedgerOptions struct {
@@ -40,12 +43,16 @@ type OwnerLedgerSource struct {
 
 // ReadOwnerLedger pages Core Tasks with include=owner_rows, verifies the
 // honoring marker on every page, fetches the optional personal-todos items and
-// merges the two by ID. A pre-handler-absent /tasks route or a marker-less
+// merges the two by ID. A pre-handler-absent /tasks route (including an N-1
+// hub's extension-table 403 refusal without a required scope) or a marker-less
 // answer is the strict N-1 condition. With LegacyFallback set the helper reads
 // /todos and converts it; otherwise it returns Dual=false for the caller to
-// handle. A pre-handler-absent personal-todos route degrades to Tasks-only; any
-// other error is returned.
+// handle. An absent personal-todos route degrades to Tasks-only; any other
+// error (including a missing-scope 403) is returned.
 func ReadOwnerLedger(ctx context.Context, src OwnerLedgerSource, opts OwnerLedgerOptions) (OwnerLedgerResult, error) {
+	if src.Tasks == nil {
+		return OwnerLedgerResult{}, errors.New("ext: owner ledger tasks source is required")
+	}
 	limit := opts.PageLimit
 	if limit <= 0 {
 		limit = 200
@@ -56,28 +63,34 @@ func ReadOwnerLedger(ctx context.Context, src OwnerLedgerSource, opts OwnerLedge
 	}
 	tasks := make([]TaskSummary, 0)
 	cursor := ""
-	honored := true
+	seenCursors := map[string]struct{}{}
 	for {
 		page, err := src.Tasks(ctx, ListTasksOptions{OwnerRows: true, Filter: filter, Limit: limit, Cursor: cursor})
 		if err != nil {
-			if IsPreHandlerRouteAbsent(err) {
+			if IsExtensionRouteAbsent(err) {
 				return legacyOwnerLedger(ctx, src, opts)
 			}
 			return OwnerLedgerResult{}, err
 		}
-		honored = honored && page.OwnerRowsIncluded
+		if !page.OwnerRowsIncluded {
+			return legacyOwnerLedger(ctx, src, opts)
+		}
 		tasks = append(tasks, page.Tasks...)
 		if page.NextCursor == "" {
 			break
 		}
+		if _, dup := seenCursors[page.NextCursor]; dup {
+			return OwnerLedgerResult{}, errors.New("ext: owner ledger tasks pagination cursor repeated")
+		}
+		seenCursors[page.NextCursor] = struct{}{}
 		cursor = page.NextCursor
 	}
-	if !honored {
-		return legacyOwnerLedger(ctx, src, opts)
+	if src.Personal == nil {
+		return OwnerLedgerResult{Rows: MergeOwnerLedger(tasks, nil), Dual: true}, nil
 	}
 	personal, err := src.Personal(ctx)
 	if err != nil {
-		if !IsPreHandlerRouteAbsent(err) {
+		if !IsExtensionRouteAbsent(err) {
 			return OwnerLedgerResult{}, err
 		}
 		return OwnerLedgerResult{Rows: MergeOwnerLedger(tasks, nil), Dual: true}, nil
@@ -90,6 +103,9 @@ func ReadOwnerLedger(ctx context.Context, src OwnerLedgerSource, opts OwnerLedge
 func legacyOwnerLedger(ctx context.Context, src OwnerLedgerSource, opts OwnerLedgerOptions) (OwnerLedgerResult, error) {
 	if !opts.LegacyFallback {
 		return OwnerLedgerResult{}, nil
+	}
+	if src.Todos == nil {
+		return OwnerLedgerResult{}, errors.New("ext: owner ledger legacy todos source is required")
 	}
 	page, err := src.Todos(ctx, ListTodosOptions{ClosedLimit: opts.LegacyClosedLimit})
 	if err != nil {

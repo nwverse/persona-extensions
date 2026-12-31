@@ -9,6 +9,23 @@ import (
 // The calls and events of the extension points' protocols (Calls, from the schemas' x-methods and x-events): what
 // a program and the hub hold each other's messages to.
 
+// MarshalJSON preserves an ordinary edit's required fields, including an empty
+// replacement. Receipt-only edits cannot also address a message.
+func (p ChannelEditParams) MarshalJSON() ([]byte, error) {
+	if p.WorkReceipt != "" {
+		if p.MessageID != "" || p.Text != "" {
+			return nil, fmt.Errorf("cannot combine work receipt and message edit")
+		}
+		type receipt ChannelEditParams
+		return json.Marshal(receipt(p))
+	}
+	return json.Marshal(struct {
+		Contribution string `json:"contribution"`
+		MessageID    string `json:"message_id"`
+		Text         string `json:"text"`
+	}{p.Contribution, p.MessageID, p.Text})
+}
+
 // ValidateParams holds the params of a call or an event, as sent, to its definition (Calls). A null is read as the
 // hub's Go decoding reads it: a null list or object is an empty one, any other null is absent (Go writes a nil
 // slice, map or pointer as null). A name Calls does not describe is an error.
@@ -43,6 +60,13 @@ func validateWire(def string, raw json.RawMessage) error {
 	var v any
 	if err := json.Unmarshal(raw, &v); err != nil {
 		return &ValidationError{Def: def, Errors: []string{"$: " + err.Error()}}
+	}
+	// A receipt changes the meaning of an edit by its presence. Do not
+	// erase explicit null fields before checking the two exclusive forms.
+	if fields, ok := v.(map[string]any); ok && def == "ChannelEditParams" {
+		if _, receipt := fields["work_receipt"]; receipt {
+			return Validate(def, v)
+		}
 	}
 	loadOnce.Do(loadSchemas)
 	if loadErr != nil {

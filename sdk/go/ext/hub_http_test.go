@@ -52,8 +52,14 @@ func TestNewHubHTTPClientAndConstructors(t *testing.T) {
 	if c.token != "pext_fixture" {
 		t.Fatalf("token = %q, want trimmed token", c.token)
 	}
-	if c.client != custom {
-		t.Fatal("WithHTTPClient did not install custom client (or nil overwrote it)")
+	if c.client == custom {
+		t.Fatal("WithHTTPClient reused caller pointer instead of shallow-copying")
+	}
+	if custom.CheckRedirect != nil {
+		t.Fatal("WithHTTPClient mutated caller client CheckRedirect")
+	}
+	if c.client.Timeout != custom.Timeout || c.client.CheckRedirect == nil {
+		t.Fatalf("WithHTTPClient did not install guarded copy (or nil overwrote it): %+v", c.client)
 	}
 
 	for _, name := range []string{"PERSONA_HUB_URL", "PERSONA_HUB_TOKEN", "JARVIS_HUB_URL", "JARVIS_HUB_TOKEN"} {
@@ -112,7 +118,7 @@ func TestHubHTTPDecisionsRoutes(t *testing.T) {
 	var gotBody map[string]any
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-Persona-Client-Protocol") != "2" || r.Header.Get("X-Persona-Min-Hub-Protocol") != "1" {
+		if r.Header.Get("X-Persona-Client-Protocol") != "3" || r.Header.Get("X-Persona-Min-Hub-Protocol") != "1" {
 			t.Error("missing SDK protocol declaration")
 		}
 		gotAuth = r.Header.Get("Authorization")
@@ -1163,5 +1169,108 @@ func TestHubHTTPEnumValidation(t *testing.T) {
 	}
 	if wire.TodoEventExternalRunStatus("unknown").Valid() {
 		t.Error("unknown wire.TodoEventExternalRunStatus should not be valid")
+	}
+}
+
+func TestHubHTTPClientDoesNotFollowRedirectsOrMutateCaller(t *testing.T) {
+	const token = "pext_hub_redirect_secret"
+	for _, code := range []int{http.StatusFound, http.StatusTemporaryRedirect} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			var targetHits atomic.Int32
+			var targetAuth atomic.Value
+			target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				targetHits.Add(1)
+				targetAuth.Store(r.Header.Get("Authorization"))
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"leaders":[]}`)
+			}))
+			defer target.Close()
+
+			var sourceHits atomic.Int32
+			source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				sourceHits.Add(1)
+				http.Redirect(w, r, target.URL+r.URL.Path, code)
+			}))
+			defer source.Close()
+
+			t.Run("default client", func(t *testing.T) {
+				c, err := NewHubHTTPClient(source.URL, token)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = c.ListLeaders(context.Background())
+				var httpErr *HubHTTPError
+				if !errors.As(err, &httpErr) {
+					t.Fatalf("err = %v, want *HubHTTPError", err)
+				}
+				if httpErr.StatusCode != code {
+					t.Fatalf("StatusCode = %d, want %d", httpErr.StatusCode, code)
+				}
+				if got := targetHits.Load(); got != 0 {
+					t.Fatalf("redirect target contacted %d time(s) with Authorization=%q", got, targetAuth.Load())
+				}
+			})
+
+			t.Run("injected client is copied and guarded", func(t *testing.T) {
+				caller := &http.Client{Timeout: 5 * time.Second}
+				c, err := NewHubHTTPClient(source.URL, token, WithHTTPClient(caller))
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = c.ListLeaders(context.Background())
+				var httpErr *HubHTTPError
+				if !errors.As(err, &httpErr) {
+					t.Fatalf("err = %v, want *HubHTTPError", err)
+				}
+				if httpErr.StatusCode != code {
+					t.Fatalf("StatusCode = %d, want %d", httpErr.StatusCode, code)
+				}
+				if caller.CheckRedirect != nil {
+					t.Fatal("WithHTTPClient mutated caller.CheckRedirect")
+				}
+				if got := targetHits.Load(); got != 0 {
+					t.Fatalf("redirect target contacted %d time(s) with Authorization=%q", got, targetAuth.Load())
+				}
+			})
+
+			t.Run("injected permissive CheckRedirect is overridden on copy only", func(t *testing.T) {
+				var callerRedirectCalled atomic.Bool
+				caller := &http.Client{
+					Timeout: 5 * time.Second,
+					CheckRedirect: func(*http.Request, []*http.Request) error {
+						callerRedirectCalled.Store(true)
+						return nil
+					},
+				}
+				c, err := NewHubHTTPClient(source.URL, token, WithHTTPClient(caller))
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = c.ListLeaders(context.Background())
+				var httpErr *HubHTTPError
+				if !errors.As(err, &httpErr) || httpErr.StatusCode != code {
+					t.Fatalf("err = %v, want *HubHTTPError status %d", err, code)
+				}
+				if callerRedirectCalled.Load() {
+					t.Fatal("HubHTTPClient invoked caller's permissive CheckRedirect")
+				}
+				if got := targetHits.Load(); got != 0 {
+					t.Fatalf("redirect target contacted %d time(s), want 0", got)
+				}
+				// Verify caller's own client still keeps its permissive policy.
+				resp, err := caller.Get(source.URL + "/api/v1/leaders")
+				if err != nil {
+					t.Fatalf("caller.Get: %v", err)
+				}
+				_ = resp.Body.Close()
+				if !callerRedirectCalled.Load() || resp.StatusCode != http.StatusOK {
+					t.Fatalf("caller policy altered: called=%v status=%d", callerRedirectCalled.Load(), resp.StatusCode)
+				}
+			})
+
+			if sourceHits.Load() < 3 {
+				t.Fatalf("sourceHits = %d, want >= 3", sourceHits.Load())
+			}
+		})
 	}
 }
