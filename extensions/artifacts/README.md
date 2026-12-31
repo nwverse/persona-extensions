@@ -33,7 +33,7 @@ Persona keeps conversations with personal information (health, finance and other
 ## Upgrading from 0.2
 
 - The Artifacts page in the main navigation, the type tabs, the conversation drop-down, "From" lines and folded pictures are gone.
-- Pins and removals are kept, since they are stored by file. A pinned file shows beside the conversation that made it, and nowhere else.
+- Pins and removals are kept, since they are stored by file. A file removed before removals had a date stays removed, also when it is handed over again, until **Restore all**. A pinned file shows beside the conversation that made it, and nowhere else.
 - The saved index of all conversations (`index`) is no longer read, and the extension no longer has access to it. The hub keeps the old value, so a rollback to 0.2 still has it, until the extension is uninstalled with its data.
 
 ## Requirements
@@ -62,8 +62,9 @@ Every requested permission is read-only (plus the extension's own preference and
 
 - Only the conversation beside the panel is read, and only while the panel is open. The first time it is read from its first line to its last, 500 lines a page and up to 8 pages at the same time; after that, only what is new. Up to 64 conversations stay in memory.
 - Over a restart or an upgrade, the last 64 conversations read are kept for up to 30 days in the extension's `cache/` folder on the hub's computer: file paths and names, when and how the conversation wrote or named them, and how far it was read. No messages are kept. The kept list shows only after the hub gives the conversation again and its lines are still the same ones; a conversation that was deleted, cleared or closed to this extension never shows it, and an archived one is read from its start. Once a day a conversation is read from its start again, in the background.
-- For a Persona conversation the hub is asked for its words first, every time. When Persona keeps them from this extension, its lines are not asked for: neither what was said nor what its tools did.
+- For a Persona conversation the hub is asked for its words first, every time. When Persona keeps them from this extension, nothing else about it is asked for: neither what was said, nor what its tools did, nor how long it is. The same goes for a question that fails or gets no answer.
 - When the hub or a computer is away for a moment, the list stays and is read again by itself.
+- When pins and removals cannot be read, the list shows without them for the moment and asks again within seconds. A change made meanwhile is not saved, and the panel says so; what was kept before is never written over.
 - A conversation is read again after 45 seconds at the earliest, or when the Agent session ends. **Refresh** reads it from the start, so files of messages that were taken back go away.
 - What is known shows at once. A conversation nothing is known of waits up to 1.7 seconds. Then the panel shows the files found so far and how much of the conversation has been read, and fills in as it reads.
 

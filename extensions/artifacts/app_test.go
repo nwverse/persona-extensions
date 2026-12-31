@@ -33,7 +33,7 @@ func (f *fakeStorage) StorageGet(_ context.Context, key string) (wire.StorageEnt
 	defer f.mu.Unlock()
 	e, ok := f.entries[key]
 	if !ok {
-		return wire.StorageEntry{}, os.ErrNotExist
+		return wire.StorageEntry{}, &ext.Error{Code: "not_found", Message: "no such key"}
 	}
 	return e, nil
 }
@@ -51,8 +51,8 @@ func (f *fakeStorage) StorageTransaction(_ context.Context, p wire.StorageTransa
 	var items []wire.StorageMutationItem
 	for _, op := range p.Operations {
 		if op.Kind == "put" {
-			if op.Revision != nil && *op.Revision != "" && f.entries[op.Key].Revision != *op.Revision {
-				return wire.StorageTransactionResult{}, fmt.Errorf("revision conflict")
+			if op.Revision != nil && f.entries[op.Key].Revision != *op.Revision { // "" asks that there is none
+				return wire.StorageTransactionResult{}, &ext.Error{Code: "storage_conflict", Message: "revision conflict"}
 			}
 			f.seq++
 			rev := fmt.Sprintf("rev_%d", f.seq)

@@ -210,6 +210,9 @@ func (a *App) renderView(ctx context.Context, r *ext.UIRequest, st pageState, fo
 	}
 
 	v := a.renderListView(t, now, files, a.Collector.Host(focus), prefs, st)
+	if a.Store != nil && !a.Store.Known() { // pins and removals are missing: ask again soon
+		v.RefreshAfter = 5
+	}
 	if !done {
 		// Files already found stay; an empty list says it is still looking.
 		loading := wire.Section{Key: "reading", Items: []wire.Component{readingRow(t, a.Collector.Seen(focus))}}

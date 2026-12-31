@@ -597,25 +597,7 @@ func (c *Collector) readOn(ctx context.Context, focus Focus, cv *conversation, s
 	if !persona {
 		cv.host = focus.MachineID
 	}
-	// How long the session is, its folder and whether it was archived: asked for meanwhile, since each can take a while.
-	var info sessionInfo
-	var infoErr error
-	asked := make(chan struct{})
-	if first && cv.host != "" {
-		go func(host string) {
-			defer close(asked)
-			end := make(chan int, 1)
-			go func() {
-				last, _ := c.source.SessionEnd(ctx, host, focus.ID) // only to read faster
-				end <- last
-			}()
-			info, infoErr = c.source.SessionInfo(ctx, host, focus.ID)
-			last = <-end
-		}(cv.host)
-	} else {
-		close(asked)
-	}
-	if persona {
+	if persona { // nothing of the conversation is asked for before this says yes, also not how long it is
 		after := cv.after
 		if first && saved != nil {
 			after = saved.After
@@ -624,7 +606,15 @@ func (c *Collector) readOn(ctx context.Context, focus Focus, cv *conversation, s
 			return err
 		}
 	}
-	<-asked
+	// How long the session is, its folder and whether it was archived: asked for together, since each can take a while.
+	var info sessionInfo
+	var infoErr error
+	if first && cv.host != "" {
+		var asked sync.WaitGroup
+		asked.Go(func() { last, _ = c.source.SessionEnd(ctx, cv.host, focus.ID) }) // only to read faster
+		asked.Go(func() { info, infoErr = c.source.SessionInfo(ctx, cv.host, focus.ID) })
+		asked.Wait()
+	}
 	if cv.host == "" {
 		var err error
 		if last, err = c.findSession(ctx, focus.ID, cv); err != nil {
