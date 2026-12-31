@@ -146,6 +146,24 @@ func TestPrefsAreNotLostWhenTheyCannotBeRead(t *testing.T) {
 			t.Errorf("one of the changes is lost: %+v", got)
 		}
 	})
+	t.Run("the same file is pinned elsewhere first", func(t *testing.T) {
+		s, prefs := setup(t)
+		prefs.Load(ctx)
+		s.before = func() { _, _ = NewPrefsStore(s.fakeStorage, clock).TogglePin(ctx, "art_new") }
+		pinned, err := prefs.TogglePin(ctx, "art_new")
+		if got := s.kept(clock); err != nil || !pinned || !got.IsPinned("art_new") || len(got.Pinned) != 2 || !hasBoth(got) {
+			t.Errorf("pinning it: pinned %v, err %v, kept %+v", pinned, err, got)
+		}
+	})
+	t.Run("the same file is unpinned elsewhere first", func(t *testing.T) {
+		s, prefs := setup(t)
+		prefs.Load(ctx)
+		s.before = func() { _, _ = NewPrefsStore(s.fakeStorage, clock).TogglePin(ctx, "art_pin") }
+		pinned, err := prefs.TogglePin(ctx, "art_pin")
+		if got := s.kept(clock); err != nil || pinned || len(got.Pinned) != 0 || !got.IsHiddenAt("art_gone", time.Time{}) {
+			t.Errorf("unpinning it: pinned %v, err %v, kept %+v", pinned, err, got)
+		}
+	})
 	t.Run("nothing was kept yet", func(t *testing.T) {
 		s := &troubledStorage{fakeStorage: newFakeStorage()}
 		if _, err := NewPrefsStore(s, clock).TogglePin(ctx, "art_new"); err != nil || !s.kept(clock).IsPinned("art_new") {

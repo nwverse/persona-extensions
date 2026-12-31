@@ -175,23 +175,26 @@ func hasCode(err error, code string) bool {
 	return errors.As(err, &coded) && coded.Code == code
 }
 
-// TogglePin pins or unpins artifact id. Returns the new pinned state.
+// TogglePin pins or unpins artifact id. Returns the new pinned state. Which of the two is settled by the preferences
+// first read: when another change comes in between, the retry does the same and does not turn that change around.
 func (s *PrefsStore) TogglePin(ctx context.Context, id string) (bool, error) {
-	var nowPinned bool
+	var settled, pin bool
 	err := s.mutate(ctx, func(p *Prefs) {
-		if p.IsPinned(id) {
+		if !settled {
+			settled, pin = true, !p.IsPinned(id)
+		}
+		switch {
+		case !pin:
 			p.Pinned = slices.DeleteFunc(p.Pinned, func(e PinnedEntry) bool { return e.ID == id })
-			nowPinned = false
-			return
+		case !p.IsPinned(id):
+			delete(p.Hidden, id)
+			p.Pinned = append([]PinnedEntry{{ID: id, PinnedAt: s.now().UTC()}}, p.Pinned...)
+			if len(p.Pinned) > 200 {
+				p.Pinned = p.Pinned[:200]
+			}
 		}
-		delete(p.Hidden, id)
-		p.Pinned = append([]PinnedEntry{{ID: id, PinnedAt: s.now().UTC()}}, p.Pinned...)
-		if len(p.Pinned) > 200 {
-			p.Pinned = p.Pinned[:200]
-		}
-		nowPinned = true
 	})
-	return nowPinned, err
+	return pin, err
 }
 
 // Hide removes artifact id from the list at max(now, artUpdatedAt) without touching the original file.
