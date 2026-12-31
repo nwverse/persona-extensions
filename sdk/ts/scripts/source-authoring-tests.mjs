@@ -331,9 +331,12 @@ independentTest("outer source profile rejects invalid descriptors, resources, ru
 test("traversal, symlinked roots/ancestors/bundles, directories, empty and oversized inputs fail", settings, async () => {
   const f = fixture();
   try {
-    for (const bundle of ["../main.mjs", "sub/../main.mjs", "/main.mjs", "./main.mjs", "sub\\main.mjs"]) {
-      assert.equal((await checkSourceBundle({ ...f.options, bundle })).status, "FAIL");
+    for (const bundle of ["../main.mjs", "sub/../main.mjs", "/main.mjs", "./main.mjs", "sub\\main.mjs", "C:main.mjs", "c:sub/main.mjs"]) {
+      const verdict = await checkSourceBundle({ ...f.options, bundle });
+      assert.equal(verdict.status, "FAIL");
+      assert.equal(verdict.code, "OPTIONS");
     }
+    assert.equal((await checkSourceBundle({ ...f.options, manifest: "C:manifest.json" })).code, "PATH");
     symlinkSync(f.root, join(f.root, "linked"));
     assert.equal((await checkSourceBundle({ ...f.options, root: join(f.root, "linked") })).code, "SYMLINK");
     symlinkSync(join(f.root, "main.mjs"), join(f.root, "link.mjs"));

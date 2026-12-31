@@ -150,6 +150,34 @@ func TestGetTaskDecodesDetailAndOutcomeResult(t *testing.T) {
 	}
 }
 
+func TestTaskCompletionFieldsInDetailAndReceipt(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet {
+			_, _ = io.WriteString(w, `{"task":{"id":"t","manager":"assistant","title":"Review","phase":"done","updated_at":"2026-12-20T12:00:00Z","done_by":"review","done_reason":"Checked","notes":"Draft","agents":[],"quiet":false},"criteria":[],"rounds":[],"decisions":[]}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"task":{"id":"t","manager":"assistant","title":"Review","notes":"Draft","quiet":false,"created_at":"2026-12-19T12:00:00Z","updated_at":"2026-12-20T12:00:00Z","done_at":"2026-12-20T12:00:00Z"}}`)
+	}))
+	defer srv.Close()
+	c, err := NewHubHTTPClient(srv.URL, "pext_fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := c.GetTask(t.Context(), "t")
+	if err != nil || task.DoneBy != "review" || task.DoneReason != "Checked" ||
+		task.TaskSummary.DoneBy != task.DoneBy || task.TaskSummary.DoneReason != task.DoneReason {
+		t.Errorf("detail completion fields: %+v, %v", task, err)
+	}
+	// The narrow TaskWritten receipt carries done_at alone.
+	done := true
+	receipt, err := c.UpdateTask(t.Context(), "t", UpdateTaskRequest{Done: &done})
+	if err != nil || receipt.DoneAt.IsZero() || receipt.DoneBy != "" || receipt.DoneReason != "" ||
+		receipt.TaskSummary.DoneBy != receipt.DoneBy || receipt.TaskSummary.DoneReason != receipt.DoneReason {
+		t.Errorf("receipt completion fields: %+v, %v", receipt, err)
+	}
+}
+
 func TestUpdateTaskRejectsConflictingResponsibleFields(t *testing.T) {
 	c, _ := NewHubHTTPClient("http://127.0.0.1:1", "pext_fixture")
 	_, err := c.UpdateTask(context.Background(), "task_1", UpdateTaskRequest{

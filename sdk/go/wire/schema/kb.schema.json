@@ -145,6 +145,12 @@
       },
       "required": ["items", "tags", "total"]
     },
+    "KBBodyState": {
+      "description": "Completeness state of a knowledge-base entry's body.",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["complete", "pending_sync", "truncated", "denied_permission", "restricted_l4", "unsupported_type", "no_minutes", "not_found", "too_large"]
+    },
     "KBEntry": {
       "type": "object",
       "properties": {
@@ -157,7 +163,7 @@
         "tags": {"type": "array", "items": {"type": "string"}},
         "updated": {"type": "string", "format": "date-time"},
         "seen": {"type": "string", "format": "date-time", "description": "When the KB first stored this item. Later sightings preserve this time. Omitted when unknown."},
-        "body_state": {"type": "string", "enum": ["complete", "pending_sync", "truncated", "denied_permission", "restricted_l4", "unsupported_type", "no_minutes", "not_found", "too_large"]},
+        "body_state": {"$ref": "#/$defs/KBBodyState"},
         "body_bytes": {"type": "integer", "minimum": 0},
         "body_fetched_at": {"type": "string", "format": "date-time"},
         "body_source_updated_at": {"type": "string", "format": "date-time"},
@@ -251,11 +257,17 @@
       },
       "required": ["detail"]
     },
+    "KBGetDocumentStatus": {
+      "description": "Lookup status for one requested document in kb.get.",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["ok", "not_found", "too_large"]
+    },
     "KBGetDocument": {
       "type": "object",
       "properties": {
         "id": {"$ref": "#/$defs/KBDocID"},
-        "status": {"type": "string", "enum": ["ok", "not_found", "too_large"]},
+        "status": {"$ref": "#/$defs/KBGetDocumentStatus"},
         "title": {"type": "string"},
         "revision": {"type": "integer", "x-go-type": "int64"},
         "body": {"type": "string"}
@@ -286,7 +298,8 @@
         "paused": {"type": "string", "description": "A recording's in-flight state that nothing can settle, as KBEntry.paused: module_off when the recording module is off. Derived when read, never stored."},
         "project_mode": {"type": "string", "description": "Reference-only for a project that stores pointers. Omitted means full."},
         "freshness": {"$ref": "#/$defs/KBProjectFreshness", "x-go-pointer": true},
-        "sources": {"type": "array", "items": {"$ref": "#/$defs/KBProjectSource"}}
+        "sources": {"type": "array", "items": {"$ref": "#/$defs/KBProjectSource"}},
+        "summary_policy": {"type": "string", "description": "How project summaries update; omitted when they update automatically."}
       },
       "required": ["kind", "id", "path", "meta"]
     },
@@ -689,9 +702,16 @@
         "recalled_at": {"type": "string", "format": "date-time", "x-go-pointer": true, "description": "When this matched send was recalled; the archive may still contain its text."},
         "authored": {"type": "string", "enum": ["model", "model_edited"], "description": "Who wrote a marked line (#28305): model (it went out as the model wrote it) or model_edited (the owner changed the model's text before it went out). For a ledger row written before the field existed it is derived from how the row was let through."},
         "tone_card": {"type": "string", "minLength": 1, "maxLength": 64, "description": "The tone card a marked line was written with, when its ledger row names one."},
-        "tone_card_version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991, "x-go-type": "int64", "description": "That tone card's version, when its ledger row knows it."}
+        "tone_card_version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991, "x-go-type": "int64", "description": "That tone card's version, when its ledger row knows it."},
+        "author_type": {"$ref": "#/$defs/KBAuthorType", "description": "Verified author class of the archived record (for example GitHub comments and reviews): \"human\", \"bot\", \"app\", or \"agent_on_behalf\". \"human\" identifies a human account, not necessarily the owner (in shared threads, issues, or PRs it may be another person). \"agent_on_behalf\" is set only when the platform's own sent-as-user ledger recorded the action. When sent_origin is not \"available\", owner-account records cannot exclude \"agent_on_behalf\" and omit author_type rather than claiming \"human\" (callers needing verified owner-account author_type must read with sent.read). Omitted when not known for certain; never default to \"human\"."}
       },
       "required": ["n", "text"]
+    },
+    "KBAuthorType": {
+      "description": "Verified author class of an archived record: \"human\", \"bot\", \"app\", or \"agent_on_behalf\". \"human\" identifies a human account, not necessarily the owner (in shared threads, issues, or PRs it may be another person). Omitted when unknown.",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["human", "bot", "app", "agent_on_behalf"]
     },
     "KBSearchParams": {
       "description": "kb.search: lines that match, messages too unless messages is false.",
@@ -877,6 +897,11 @@
         "max_bytes": {"type": "integer", "minimum": 2, "maximum": 4194304, "description": "Must be even: the audio is 16-bit mono samples."}
       }
     },
+    "KBRecordingAudioUploadComplete": {
+      "type": "boolean",
+      "x-tristate": "KBRecordingAudioUploadComplete",
+      "description": "Whether the uploader marked an active day-audio staging window complete."
+    },
     "KBReadRecordingAudioResult": {
       "type": "object",
       "additionalProperties": false,
@@ -891,7 +916,7 @@
         "bytes": {"type": "integer", "description": "Number of decoded PCM bytes before base64 encoding."},
         "held": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "description": "Every currently held audio span [start, end] in recording seconds."},
         "next_from_seconds": {"type": "number", "x-go-pointer": true, "description": "The next position to request: the current position while more contiguous audio may remain, or the next held span after a gap. Absent when no held audio remains at or after this read."},
-        "audio_upload_complete": {"type": "boolean", "x-go-pointer": true, "description": "Present for an active day-audio staging window: whether the uploader marked the set complete. Absent for meetings and after the window closes or expires."},
+        "audio_upload_complete": {"type": "boolean", "x-tristate": "KBRecordingAudioUploadComplete", "description": "Present for an active day-audio staging window: whether the uploader marked the set complete. Absent for meetings and after the window closes or expires."},
         "audio_sealed_at": {"type": "string", "description": "RFC 3339 time of the first completion mark; present only when audio_upload_complete is true."},
         "audio_until": {"type": "string", "description": "RFC 3339 deadline of the active day-audio staging window; absent for meetings and after closure or expiry."}
       }

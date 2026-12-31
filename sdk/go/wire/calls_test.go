@@ -208,3 +208,55 @@ func TestValidateAssistantEvent(t *testing.T) {
 		t.Error("an unknown delivery holds")
 	}
 }
+
+func TestChannelWorkReceipt(t *testing.T) {
+	const method = "channel.edit"
+	if call := Calls[method]; call.From != "hub" || call.Params != "ChannelEditParams" || call.Result != "Empty" {
+		t.Fatalf("unexpected settlement contract: %+v", call)
+	}
+	send := ChannelSendParams{Contribution: "example", Ref: "progress", Text: "Started", Kind: ChannelSendKindAnswer, ReplyTo: "request", WorkPending: true}
+	result := ChannelSendResult{WorkReceipt: "receipt"}
+	settle := ChannelEditParams{Contribution: send.Contribution, WorkReceipt: result.WorkReceipt}
+	mixed := settle
+	mixed.MessageID = "m"
+	if _, err := json.Marshal(mixed); err == nil {
+		t.Fatal("serialized a mixed receipt and message edit")
+	}
+	for _, tc := range []struct {
+		method   string
+		value    any
+		validate func(string, json.RawMessage) error
+	}{
+		{"channel.send", send, ValidateParams},
+		{"channel.send", result, ValidateResult},
+		{"channel.send", ChannelSendResult{}, ValidateResult},
+		{method, settle, ValidateParams},
+		{method, ChannelEditParams{Contribution: "example", MessageID: "id", Text: ""}, ValidateParams},
+		{method, ChannelEditParams{Contribution: "example", MessageID: "id", Text: "Updated"}, ValidateParams},
+		{method, Empty{}, ValidateResult},
+	} {
+		raw, err := json.Marshal(tc.value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := tc.validate(tc.method, raw); err != nil {
+			t.Errorf("%s %s: %v", tc.method, raw, err)
+		}
+	}
+	for _, raw := range []string{
+		`{"contribution":"example"}`,
+		`{"work_receipt":"receipt"}`,
+		`{"contribution":"example","work_receipt":""}`,
+		`{"contribution":"example","work_receipt":null}`,
+		`{"contribution":"example","work_receipt":"receipt","text":null}`,
+		`{"contribution":"example","work_receipt":null,"text":"hello","message_id":"m"}`,
+		`{"contribution":"example","work_receipt":"receipt","message_id":"m","text":""}`,
+		`{"contribution":"example","work_receipt":"receipt","reply_to":"other"}`,
+		`{"contribution":"example","message_id":"m"}`,
+		`{"contribution":"example","work_receipt":"receipt","text":"second answer"}`,
+	} {
+		if err := ValidateParams(method, json.RawMessage(raw)); err == nil {
+			t.Errorf("accepted invalid settlement %s", raw)
+		}
+	}
+}

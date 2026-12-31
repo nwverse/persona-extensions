@@ -138,11 +138,23 @@
       "required": ["op", "collection", "key", "expected_revision"],
       "description": "check validates only expected_revision; put requires sort_key_b64 and data_b64; remove requires an existing matching revision. Unconditional writes are not supported."
     },
+    "RecordsRequestID": {
+      "type": "string",
+      "x-id": "RecordsRequestID",
+      "maxLength": 80,
+      "description": "Idempotency request identifier for a structured records commit."
+    },
+    "RecordsCommitState": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["staging", "committed"],
+      "description": "Commit progress state of a structured records batch."
+    },
     "RecordsCommitParams": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "request_id": {"type": "string", "minLength": 1, "maxLength": 80},
+        "request_id": {"type": "string", "x-id": "RecordsRequestID", "minLength": 1, "maxLength": 80},
         "fingerprint": {"type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[0-9a-f]{64}$"},
         "part_index": {"type": "integer", "minimum": 0, "maximum": 1023},
         "part_count": {"type": "integer", "minimum": 1, "maximum": 1024},
@@ -168,8 +180,8 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "request_id": {"type": "string", "maxLength": 80},
-        "state": {"type": "string", "enum": ["staging", "committed"]},
+        "request_id": {"type": "string", "x-id": "RecordsRequestID", "maxLength": 80},
+        "state": {"$ref": "#/$defs/RecordsCommitState"},
         "next_part": {"type": "integer", "minimum": 0, "maximum": 1024},
         "heads": {"type": "array", "maxItems": 32, "items": {"$ref": "#/$defs/RecordCommitHead"}}
       },

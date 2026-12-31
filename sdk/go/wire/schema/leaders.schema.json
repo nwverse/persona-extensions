@@ -91,6 +91,10 @@
         "user_check": {
           "type": "integer"
         },
+        "can_wait": {
+          "type": "integer",
+          "description": "Open owner decisions listed under Can wait (deferred for the briefing), not counted in needs_you (U8 listed-not-counted). Absent from an older hub and when zero."
+        },
         "waiting": {
           "type": "integer"
         },
@@ -198,6 +202,11 @@
         "at"
       ]
     },
+    "SpaceSupervisorProjectionExecution": {
+      "type": "boolean",
+      "x-tristate": "SpaceSupervisorProjectionExecution",
+      "description": "Whether a Space supervisor has active work."
+    },
     "SpaceSupervisorProjection": {
       "type": "object",
       "properties": {
@@ -222,6 +231,10 @@
         "running": {
           "type": "boolean"
         },
+        "executing": {
+          "type": "boolean",
+          "x-tristate": "SpaceSupervisorProjectionExecution"
+        },
         "tasks": {
           "type": "array",
           "items": {
@@ -241,7 +254,7 @@
         "running",
         "tasks"
       ],
-      "description": "Optional directions/tree space_supervisors row. Privacy hides name, task details and progress; opaque identity and aggregate state remain. Missing array means no space supervisor projection on older hubs."
+      "description": "Optional directions/tree space_supervisors row. Privacy hides name, task details and progress. Opaque identity and aggregate state remain. Running retains the legacy working signal, including background waits. Optional executing reports active work. Clients fall back to running when executing is absent. Missing array means no space supervisor projection on older hubs."
     },
     "ScopedSupervisorProjection": {
       "type": "object",

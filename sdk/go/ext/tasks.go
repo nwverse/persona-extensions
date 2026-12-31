@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -23,11 +24,11 @@ const (
 	TaskListFilterClosed   TaskListFilter = "closed"
 )
 
-// TaskSummary is one flat Core Task row as GET /api/v1/tasks returns it. Core
+// TaskListRow is one flat Core Task row as GET /api/v1/tasks returns it. Core
 // Tasks are the curated AI-execution and supervision projection; standalone
 // personal checklist items live in PersonalTodo instead. IDs are plain strings
 // on the external SDK contract; the hub types them internally.
-type TaskSummary struct {
+type TaskListRow struct {
 	ID      string `json:"id"`
 	Manager string `json:"manager"`
 	Title   string `json:"title"`
@@ -55,17 +56,105 @@ type TaskSummary struct {
 	// both for extension-role tokens.
 	EffectiveDirectionID   string `json:"effective_direction_id,omitempty"`
 	EffectiveDirectionName string `json:"effective_direction_name,omitempty"`
+	// DirectionID is the task's explicit direction membership, as opposed to the
+	// resolved EffectiveDirectionID. It is sent to extensions on the same terms as
+	// the legacy /todos route.
+	DirectionID string `json:"direction_id,omitempty"`
+	// StateRevision is the monotonic server-owned revision; pass it as
+	// ExpectedVersion on UpdateTask for optimistic concurrency. Zero is omitted.
+	StateRevision int64 `json:"state_revision,omitempty"`
+	// OwnerRequested reports that the hub verified the owner asked for the task.
+	OwnerRequested bool `json:"owner_requested,omitempty"`
+	// Kind is the stored to-do kind; "concern" marks a main-conversation concern
+	// note, which is not a request to sync.
+	Kind string `json:"kind,omitempty"`
+	// InboxItem is the Inbox row the task was made from, or empty.
+	InboxItem string `json:"inbox_item,omitempty"`
+	// SplitFrom / MergedInto name related tasks. The hub omits an id naming a task
+	// the caller cannot see, matching the legacy /todos route.
+	SplitFrom  string            `json:"split_from,omitempty"`
+	MergedInto string            `json:"merged_into,omitempty"`
+	PartOf     string            `json:"part_of,omitempty"`
+	DoneBy     string            `json:"done_by,omitempty"`
+	DoneReason string            `json:"done_reason,omitempty"`
+	Planning   *TaskListPlanning `json:"planning,omitempty"`
 	// AskPending reports an open ask awaiting the owner.
 	AskPending bool `json:"ask_pending,omitempty"`
 }
 
-// TaskListCounts are server-computed counts over the visible tasks before
+// TaskListPlanning is present only on a planning read. When DependenciesComplete
+// is false, do not start dependent work or replace the task's prerequisites.
+type TaskListPlanning struct {
+	Notes                string          `json:"notes"`
+	After                []string        `json:"after"`
+	Agents               []TaskListAgent `json:"agents"`
+	PrerequisiteBlockers []string        `json:"prerequisite_blockers"`
+	RequireAcceptedAfter bool            `json:"require_accepted_after"`
+	DependenciesComplete bool            `json:"dependencies_complete"`
+	StartError           string          `json:"start_error,omitempty"`
+	Stage                string          `json:"stage,omitempty"`
+	StageKind            string          `json:"stage_kind,omitempty"`
+	PRURL                string          `json:"pr_url,omitempty"`
+	DueDate              string          `json:"due_date,omitempty"`
+	Thread               *TaskListThread `json:"thread,omitempty"`
+	Lineage              []TaskListLink  `json:"lineage,omitempty"`
+}
+
+type TaskListAgent struct {
+	MachineID   string     `json:"machine_id"`
+	SessionID   string     `json:"session_id"`
+	Title       string     `json:"title"`
+	Cwd         string     `json:"cwd"`
+	LinkedAt    time.Time  `json:"linked_at"`
+	ReleasedAt  *time.Time `json:"released_at,omitempty"`
+	DismissedAt *time.Time `json:"dismissed_at,omitempty"`
+	StartError  string     `json:"start_error,omitempty"`
+}
+
+type TaskListThread struct {
+	Channel string `json:"channel"`
+	ChatID  string `json:"chat_id"`
+}
+
+type TaskListLink struct {
+	TodoID       string `json:"todo_id"`
+	Continues    string `json:"continues,omitempty"`
+	SupersededBy string `json:"superseded_by,omitempty"`
+}
+
+// UnmarshalJSON distinguishes empty notes and explicit false from missing or null values.
+func (p *TaskListPlanning) UnmarshalJSON(data []byte) error {
+	type fields TaskListPlanning
+	var in struct {
+		fields
+		Notes    *string `json:"notes"`
+		Accepted *bool   `json:"require_accepted_after"`
+		Complete *bool   `json:"dependencies_complete"`
+	}
+	if err := json.Unmarshal(data, &in); err != nil {
+		return err
+	}
+	if in.Notes == nil || in.Accepted == nil || in.Complete == nil || in.After == nil || in.Agents == nil || in.PrerequisiteBlockers == nil {
+		return errors.New("ext: incomplete task planning data")
+	}
+	*p = TaskListPlanning(in.fields)
+	p.Notes, p.RequireAcceptedAfter, p.DependenciesComplete = *in.Notes, *in.Accepted, *in.Complete
+	return nil
+}
+
+// TaskSummary preserves the published SDK name for a task list row.
+type TaskSummary = TaskListRow
+
+// TaskListPageCounts are server-computed counts over the visible tasks before
 // pagination. NeedsYou is part of open.
-type TaskListCounts struct {
+type TaskListPageCounts struct {
 	Open     int `json:"open"`
 	Closed   int `json:"closed"`
 	NeedsYou int `json:"needs_you"`
 }
+
+// TaskListCounts preserves the published SDK name for task page counts.
+type TaskListCounts = TaskListPageCounts
 
 // TaskOwnerRowsHeader marks a /api/v1/tasks answer that honored
 // include=owner_rows. Older peers ignore the unknown parameter and answer the
@@ -75,6 +164,9 @@ const TaskOwnerRowsHeader = "X-Persona-Tasks-Owner-Rows"
 
 // TaskIncludeOwnerRows is the include value requesting owner-only interaction rows.
 const TaskIncludeOwnerRows = "owner_rows"
+
+// TaskIncludePlanning requests planning data for each visible summary.
+const TaskIncludePlanning = "planning"
 
 // ListTasksOptions configures one page of GET /api/v1/tasks. Leave Limit zero to
 // use the hub default (50); the hub caps Limit at 200. Cursor is the NextCursor
@@ -88,6 +180,8 @@ type ListTasksOptions struct {
 	// questions that the default pure Core list omits. The response's
 	// OwnerRowsIncluded reports whether the hub actually honored the request.
 	OwnerRows bool
+	// Planning requires complete planning fields on every returned row.
+	Planning bool
 }
 
 // TaskListResult is one page of GET /api/v1/tasks. NextCursor is empty on the
@@ -109,7 +203,7 @@ func (c *HubHTTPClient) ListTasks(ctx context.Context, opts ListTasksOptions) (T
 		return TaskListResult{}, errors.New("ext: limit must be non-negative")
 	}
 	var q url.Values
-	if opts.Filter != "" || opts.Query != "" || opts.Limit > 0 || opts.Cursor != "" || opts.OwnerRows {
+	if opts.Filter != "" || opts.Query != "" || opts.Limit > 0 || opts.Cursor != "" || opts.OwnerRows || opts.Planning {
 		q = url.Values{}
 		if opts.Filter != "" {
 			q.Set("filter", string(opts.Filter))
@@ -123,14 +217,28 @@ func (c *HubHTTPClient) ListTasks(ctx context.Context, opts ListTasksOptions) (T
 		if opts.Cursor != "" {
 			q.Set("cursor", opts.Cursor)
 		}
+		var include []string
 		if opts.OwnerRows {
-			q.Set("include", TaskIncludeOwnerRows)
+			include = append(include, TaskIncludeOwnerRows)
+		}
+		if opts.Planning {
+			include = append(include, TaskIncludePlanning)
+		}
+		if len(include) != 0 {
+			q.Set("include", strings.Join(include, ","))
 		}
 	}
 	var res TaskListResult
 	headers, err := c.doJSONHeaders(ctx, http.MethodGet, "/api/v1/tasks", q, nil, &res)
 	if err != nil {
 		return TaskListResult{}, err
+	}
+	if opts.Planning {
+		for _, row := range res.Tasks {
+			if row.Planning == nil {
+				return TaskListResult{}, errors.New("ext: missing task planning data")
+			}
+		}
 	}
 	res.OwnerRowsIncluded = headers.Get(TaskOwnerRowsHeader) == "1"
 	return res, nil
@@ -143,8 +251,6 @@ func (c *HubHTTPClient) ListTasks(ctx context.Context, opts ListTasksOptions) (T
 type Task struct {
 	TaskSummary
 	Notes           string                     `json:"notes"`
-	DoneBy          string                     `json:"done_by,omitempty"`
-	DoneReason      string                     `json:"done_reason,omitempty"`
 	CancelledReason string                     `json:"cancelled_reason,omitempty"`
 	ReopenedAt      *time.Time                 `json:"reopened_at,omitempty"`
 	SeenAt          *time.Time                 `json:"seen_at,omitempty"`
@@ -172,16 +278,23 @@ type CreateTaskRequest struct {
 // "" (or After to an empty slice) to clear that field; set ClearResponsible to
 // true to send `"responsible": null`.
 type UpdateTaskRequest struct {
-	Title            *string                    `json:"title,omitempty"`
-	Notes            *string                    `json:"notes,omitempty"`
-	Done             *bool                      `json:"done,omitempty"`
-	Project          *string                    `json:"project,omitempty"`
-	PartOf           *string                    `json:"part_of,omitempty"`
-	After            *[]string                  `json:"after,omitempty"`
-	DueAt            *string                    `json:"due_at,omitempty"`
-	Priority         *string                    `json:"priority,omitempty"`
-	Audience         *string                    `json:"audience,omitempty"`
-	DirectionID      *string                    `json:"direction_id,omitempty"`
+	Title       *string   `json:"title,omitempty"`
+	Notes       *string   `json:"notes,omitempty"`
+	Done        *bool     `json:"done,omitempty"`
+	Project     *string   `json:"project,omitempty"`
+	PartOf      *string   `json:"part_of,omitempty"`
+	After       *[]string `json:"after,omitempty"`
+	DueAt       *string   `json:"due_at,omitempty"`
+	Priority    *string   `json:"priority,omitempty"`
+	Audience    *string   `json:"audience,omitempty"`
+	DirectionID *string   `json:"direction_id,omitempty"`
+	// ItemType sets the explicit classification ("personal" or "task"). The
+	// shared PATCH handler accepts it on the tasks route; setting "personal"
+	// keeps a checklist item from being pulled into Agent work.
+	ItemType *string `json:"item_type,omitempty"`
+	// ExpectedVersion is the StateRevision read from the task or list row. A
+	// mismatch answers 409 version_conflict.
+	ExpectedVersion  *int64                     `json:"expected_version,omitempty"`
 	Responsible      *wire.TodoEventResponsible `json:"responsible,omitempty"`
 	ClearResponsible bool                       `json:"-"`
 }

@@ -352,7 +352,7 @@ func TestStorageAllMethodsWireContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	commitRes := wire.RecordsCommitResult{RequestID: reqRes.RequestID, State: "committed", NextPart: 1}
+	commitRes := wire.RecordsCommitResult{RequestID: wire.RecordsRequestID(reqRes.RequestID), State: wire.RecordsCommitStateCommitted, NextPart: 1}
 	check(t, "storage.records.commit", commitRes,
 		func() (any, error) {
 			return h.RecordsCommit(ctx, RecordBatch{RequestID: reqRes.RequestID, Ops: []wire.RecordOperation{put}})

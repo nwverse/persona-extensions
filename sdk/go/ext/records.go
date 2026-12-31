@@ -108,7 +108,7 @@ func (h *Hub) RecordsCommit(ctx context.Context, batch RecordBatch) (wire.Record
 	var result wire.RecordsCommitResult
 	for i, ops := range plan.ops {
 		result, err = callHub[wire.RecordsCommitResult](ctx, h, "storage.records.commit", wire.RecordsCommitParams{
-			RequestID: batch.RequestID, Fingerprint: plan.fingerprint,
+			RequestID: wire.RecordsRequestID(batch.RequestID), Fingerprint: plan.fingerprint,
 			PartIndex: i, PartCount: plan.partCount, OpCount: plan.opCount, TotalBytes: plan.totalBytes,
 			Guards: plan.guards, Ops: ops,
 		})

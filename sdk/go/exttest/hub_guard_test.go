@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/ext"
+	"github.com/nwverse/persona/sdk/go/wire"
 )
 
 type tbRecorder struct {
@@ -155,5 +156,73 @@ func TestHostAnswerPreservesWrappedAndCodedErrors(t *testing.T) {
 	err = extHub.Call(context.Background(), "custom.coded", struct{}{}, nil)
 	if !errors.As(err, &wireErr) || wireErr.Code != "rate_limited" || !strings.Contains(string(wireErr.Data), `"retry_after":15`) {
 		t.Fatalf("ext.Coded over wire = %#v, want code=rate_limited data={\"retry_after\":15}", err)
+	}
+}
+
+func TestRefusesInvalidScopeParams(t *testing.T) {
+	m := &wire.Manifest{
+		ID: "example",
+		Permissions: &wire.Permissions{
+			Hub:     []string{"device.relay:phone_control"},
+			Secrets: &wire.SecretsPermission{Keys: []string{"vault_key"}},
+		},
+	}
+
+	// Empty or invalid channel on device.relay.* must return invalid_params (matching host).
+	for _, params := range []json.RawMessage{nil, json.RawMessage(`{}`), json.RawMessage(`{"channel":"../bad"}`), json.RawMessage(`{"channel":"Upper"}`)} {
+		err := refuses(m, nil, "device.relay.devices", params)
+		var wireErr *ext.Error
+		if !errors.As(err, &wireErr) || wireErr.Code != "invalid_params" {
+			t.Fatalf("device.relay.devices(%s) = %#v, want invalid_params", string(params), err)
+		}
+	}
+
+	// Oversized secrets.put value must return invalid_params (matching host SecretMost = 16 KiB).
+	bigVal, _ := json.Marshal(wire.SecretsPutParams{Key: "vault_key", Value: strings.Repeat("x", managedSecretMost+1)})
+	err := refuses(m, nil, "secrets.put", bigVal)
+	var wireErr *ext.Error
+	if !errors.As(err, &wireErr) || wireErr.Code != "invalid_params" {
+		t.Fatalf("oversized secrets.put = %#v, want invalid_params", err)
+	}
+}
+
+func TestRefusesNodesCallCases(t *testing.T) {
+	withNode := &wire.Manifest{
+		ID:   "demo",
+		Node: &wire.NodeRuntime{Command: json.RawMessage(`{"linux-amd64":"bin/demo"}`), Machines: "machines"},
+	}
+	builtinNode := &wire.Manifest{
+		ID:   "demo",
+		Node: &wire.NodeRuntime{Command: json.RawMessage(`"builtin"`), Machines: "machines"},
+	}
+	withoutNode := &wire.Manifest{ID: "demo"}
+
+	for _, tc := range []struct {
+		name     string
+		manifest *wire.Manifest
+		params   string
+		wantCode string
+	}{
+		{"nil manifest allows", nil, `{"machine":"m1","method":"op.status"}`, ""},
+		{"valid with packaged node", withNode, `{"machine":"m1","method":"op.status"}`, ""},
+		{"missing node section", withoutNode, `{"machine":"m1","method":"op.status"}`, wire.ErrorCodePermissionDenied},
+		{"builtin node section", builtinNode, `{"machine":"m1","method":"op.status"}`, wire.ErrorCodePermissionDenied},
+		{"missing machine", withNode, `{"method":"op.status"}`, wire.ErrorCodeUnsupported},
+		{"missing method", withNode, `{"machine":"m1"}`, wire.ErrorCodeUnsupported},
+		{"malformed json", withNode, `{bad`, wire.ErrorCodeUnsupported},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := refuses(tc.manifest, nil, "nodes.call", json.RawMessage(tc.params))
+			if tc.wantCode == "" {
+				if err != nil {
+					t.Fatalf("refuses = %v, want nil", err)
+				}
+				return
+			}
+			var wireErr *ext.Error
+			if !errors.As(err, &wireErr) || wireErr.Code != tc.wantCode {
+				t.Fatalf("refuses = %v, want code %q", err, tc.wantCode)
+			}
+		})
 	}
 }

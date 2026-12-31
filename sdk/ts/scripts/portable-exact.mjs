@@ -5,7 +5,7 @@ import { test } from "node:test";
 
 // The caller emits the official host SDK and default Program separately. There is
 // no copied SDK source, custom parser, Bun global, or authorization bypass here.
-const { connect, ExactJSON } = await import(pathToFileURL(process.argv[2]));
+const { connect, ExactJSON, withExactParams } = await import(pathToFileURL(process.argv[2]));
 const { default: defaultProgram } = await import(pathToFileURL(process.argv[3]));
 const cases = JSON.parse(readFileSync(new URL("../src/testdata/int64-cases.json", import.meta.url), "utf8"));
 assert.equal(typeof globalThis.Bun, "undefined");
@@ -84,4 +84,55 @@ test("JSON syntax errors never invoke the source or legacy handler", { timeout: 
   await conn.shutdown();
   assert.equal(calls, 0);
   assert.equal(frames.length, 1);
+});
+
+test("branded namespace notifications receive frozen exact raw params while legacy handlers do not", { timeout: 1000 }, async () => {
+  const exactEvents = [];
+  const legacyEvents = [];
+  const frames = [];
+  const conn = connect({
+    id: "example",
+    version: "1",
+    namespaces: {
+      error_reports: withExactParams(function (method, params, call) {
+        if (method === "fail") throw new Error("boom");
+        exactEvents.push({ method, legacy: params, call, arity: arguments.length, frozen: Object.isFrozen(call) });
+      }),
+      legacy: function (method, params) {
+        legacyEvents.push({ method, legacy: params, arity: arguments.length });
+      },
+    },
+  }, text => frames.push(JSON.parse(text)));
+
+  conn.line('{"event":"error_reports.deliver","params":{"count":9007199254740993}}');
+  await Promise.resolve(); await Promise.resolve();
+  assert.equal(exactEvents.length, 0);
+
+  conn.line('{"id":"init","method":"initialize","params":{"protocol":1}}');
+  await conn.drain();
+  assert.equal(frames.length, 1);
+
+  conn.line('{"event":"error_reports.deliver","params":{"count":9007199254740993}}');
+  conn.line('{"event":"error_reports.deliver","params":{"count":1},"pa\\u0072ams":{"count":9223372036854775807}}');
+  conn.line('{"event":"error_reports.deliver","params":{},"params":null}');
+  conn.line('{"event":"error_reports.deliver"}');
+  conn.line('{"event":"error_reports.fail","params":{"count":1}}');
+  conn.line('{"event":"legacy.deliver","params":{"count":9007199254740993}}');
+  conn.line('{"event":"rpc.cancel","params":{"id":"missing"}}');
+  await new Promise(resolve => setTimeout(resolve, 10));
+
+  assert.equal(frames.length, 1);
+  assert.equal(exactEvents.length, 4);
+  assert.equal(exactEvents[0].arity, 3);
+  assert.equal(exactEvents[0].frozen, true);
+  assert.equal(exactEvents[0].call?.rawParams, '{"count":9007199254740993}');
+  assert.equal(exactEvents[0].call?.params?.field("count")?.int64(), 9007199254740993n);
+  assert.equal(exactEvents[1].call?.rawParams, '{"count":9223372036854775807}');
+  assert.equal(exactEvents[1].call?.params?.field("count")?.int64(), 9223372036854775807n);
+  assert.equal(exactEvents[2].call?.rawParams, "null");
+  assert.equal(exactEvents[2].call?.params?.raw, "null");
+  assert.equal(exactEvents[3].call?.rawParams, undefined);
+  assert.equal(exactEvents[3].call?.params, undefined);
+  assert.deepEqual(legacyEvents, [{ method: "deliver", legacy: { count: JSON.parse("9007199254740993") }, arity: 2 }]);
+  await conn.shutdown();
 });

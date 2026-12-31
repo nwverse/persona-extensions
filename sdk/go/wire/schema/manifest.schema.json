@@ -79,29 +79,27 @@
           "type": "array", "maxItems": 8, "items": {"$ref": "#/$defs/ToolSpec"}
         },
         "auth": {"$ref": "#/$defs/AuthSpec"},
-        "host_integrations": {
-          "description": "Configured host CLI integrations the program may use through a bounded, read-only typed RPC. IDs never name an executable; writes and arbitrary command lines are not part of this contract.",
-          "type": "array", "maxItems": 1, "items": {"$ref": "#/$defs/HostIntegrationSpec"}
-        },
         "upgrade": {"$ref": "#/$defs/UpgradeSpec"}
       },
       "required": ["manifest_version", "id", "name", "version"],
       "allOf": [{"properties": {"configuration": {"properties": {
         "x-speech-provider": {"$ref": "transcription.schema.json#/$defs/SpeechProvider"}
-      }}}}],
+      }}}},
+        {"description": "repository_providers: only the extension github claims the built-in GitHub's hosts.", "anyOf": [
+          {"properties": {"id": {"const": "github"}}},
+          {"properties": {"contributes": {"properties": {"repository_providers": {"items": {"properties": {"hosts": {"items": {
+            "not": {"enum": ["github.com", "www.github.com", "api.github.com", "ssh.github.com"]}}}}}}}}}}
+        ]},
+        {"description": "repository_providers: only the extension gitlab claims the built-in GitLab's hosts.", "anyOf": [
+          {"properties": {"id": {"const": "gitlab"}}},
+          {"properties": {"contributes": {"properties": {"repository_providers": {"items": {"properties": {"hosts": {"items": {
+            "not": {"enum": ["gitlab.com", "altssh.gitlab.com"]}}}}}}}}}}
+        ]}
+      ],
       "anyOf": [
         {"not": {"anyOf": [{"required": ["runtime"]}, {"required": ["node"]}]}},
         {"required": ["engines"], "properties": {"engines": {"anyOf": [{"required": ["extension_protocol"]}, {"required": ["plugin_protocol"]}]}}}
       ]
-    },
-    "HostIntegrationSpec": {
-      "description": "A configured CLI integration, selected by a closed ID rather than by an extension-provided executable.",
-      "type": "object", "additionalProperties": false,
-      "properties": {
-        "id": {"type": "string", "enum": ["lark-cli"]},
-        "version": {"$ref": "#/$defs/VersionRange"}
-      },
-      "required": ["id", "version"]
     },
     "ToolSpec": {
       "description": "One command-line program. Exactly one of archive and npm.",
@@ -198,7 +196,7 @@
       "required": ["id"]
     },
     "Exports": {
-      "description": "Extension points it opens to other extensions: they contribute under contributes[\"<this id>.<point id>\"] and depend on it.",
+      "description": "Extension points it opens to other extensions: they contribute under contributes[\"<this id>.<point id>\"]. Contributing is optional and does not require depends: when the owner is absent, disabled, unready, lacks the point or rejects an item's schema, the contributor stays ready and the registration is simply not delivered. If the owner is listed in depends, those same cases block the contributor with needs_setup as before.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -213,7 +211,8 @@
         "id": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$"},
         "version": {"type": "integer", "minimum": 1},
         "description": {"type": "string"},
-        "schema": {"description": "Each contribution's JSON Schema, in the configuration's subset (docs \"Configuration: the form subset\"); id is always there and required."}
+        "invoke_http": {"description": "When true, a contribution may name its own HTTP endpoint with invoke_path and the point owner can POST to it through /api/v1/extensions/<contributor>/<invoke_path>. Default false; other points are unchanged.", "type": "boolean"},
+        "schema": {"description": "Each contribution's JSON Schema, in the configuration's subset (docs \"Configuration: the form subset\"); id is always there and required. When invoke_http is true, require invoke_path as well."}
       },
       "required": ["id", "version"]
     },
@@ -323,14 +322,13 @@
       ]
     },
     "NodePermissions": {
-      "description": "What the program on computers asks for there: hosts it reaches, files outside its data directory, macOS's privacy permissions, or to register agents through the computer's runtime socket.",
+      "description": "What the program on computers asks for there: hosts it reaches, files outside its data directory, or macOS's privacy permissions.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "network": {"type": "array", "items": {"$ref": "#/$defs/Host"}},
         "files": {"type": "boolean"},
-        "macos_privacy": {"type": "boolean"},
-        "agent_runtimes": {"type": "boolean", "description": "Its program is an agent runtime that connects to this computer's node: the node creates a private 0600 relay socket in the program's run directory and points PERSONA_RUNTIME_SOCKET at it, forwarding only to the node's runtime.sock. The program must have a legal node.command. Without a signed relay ticket it is confined to an extension-namespaced runtime id and cannot claim a built-in family."}
+        "macos_privacy": {"type": "boolean"}
       }
     },
     "SecretSpec": {
@@ -477,6 +475,7 @@
         "repository_providers": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/RepositoryProviderItem"}},
         "deployment_verifiers": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/DeploymentVerifierItem"}},
         "text_lookup": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/TextLookupItem"}},
+        "people_lookup": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/PeopleLookupItem"}},
         "memory_sources": {"type": "array", "minItems": 1, "maxItems": 1, "items": {"$ref": "#/$defs/MemorySourceItem"}},
         "disk_offload": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/DiskOffloadItem"}},
         "web_shells": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/WebShellItem"}},
@@ -845,9 +844,9 @@
         "id": {"$ref": "#/$defs/ID"},
         "name": {"type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f]*[^\\x00-\\x20\\x7f-\\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000][^\\x00-\\x1f\\x7f-\\x9f]*$",
           "description": "What the source is called (Acme Code): the catalog and a to-do's repositories show it. Not only spaces, no control characters."},
-        "hosts": {"type": "array", "description": "The exact host names whose addresses it reads (code.example.com): lowercase, no scheme, port, path or wildcard, not an IP address, and not a host the built-in GitHub and GitLab read.", "minItems": 1, "maxItems": 16, "uniqueItems": true,
-          "items": {"type": "string", "maxLength": 253, "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
-            "not": {"anyOf": [{"enum": ["github.com", "www.github.com", "api.github.com", "ssh.github.com", "gitlab.com", "altssh.gitlab.com"]}, {"pattern": "(^|\\.)([0-9]+|0x[0-9a-f]*)$"}]}}},
+        "hosts": {"type": "array", "description": "The exact host names whose addresses it reads (code.example.com): lowercase, no scheme, port, path or wildcard, not an IP address. The hosts the built-in GitHub and GitLab read are only for the extensions github and gitlab, from the official market (the hub checks its signature). config:<field> is the host of the https address the user writes in configuration field <field> (format uri, no default, also in permissions.network): one that is reserved or that another extension claims is not saved, and changing the address deletes the extension's secrets and switches it off until the user turns it on again. Hubs before it refuse the manifest.", "minItems": 1, "maxItems": 16, "uniqueItems": true,
+          "items": {"type": "string", "maxLength": 253, "pattern": "^(([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?|config:[a-z_][a-z0-9_]{0,63})$",
+            "not": {"pattern": "(^|\\.)([0-9]+|0x[0-9a-f]*)$"}}},
         "link_kinds": {"type": "array", "description": "What it calls the link kinds it names (each at most once; the others keep their usual words). Only relabels: the kinds stay issue and pull_request.", "maxItems": 2, "uniqueItems": true,
           "items": {"$ref": "#/$defs/RepositoryLinkLabel"},
           "not": {"minItems": 2, "anyOf": [{"items": {"properties": {"kind": {"const": "issue"}}}}, {"items": {"properties": {"kind": {"const": "pull_request"}}}}]}},
@@ -904,6 +903,30 @@
         "id": {"$ref": "#/$defs/TextLookupContributionID"},
         "name": {"type": "string", "minLength": 1, "maxLength": 80, "description": "What the dictionary is called, in a few words."},
         "languages": {"type": "array", "description": "The languages it looks up. Only \"en\" is accepted for now; omitted means [\"en\"].", "minItems": 1, "maxItems": 1, "items": {"type": "string", "enum": ["en"]}}
+      },
+      "required": ["id"]
+    },
+    "PeopleLookupContributionID": {
+      "type": "string",
+      "x-id": "PeopleLookupContributionID",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+      "description": "Identifies one people_lookup provider within its extension."
+    },
+    "PeopleLookupItem": {
+      "description": "A provider that resolves exact, unambiguous person identifiers in message text into inline person pills and profile cards (people_lookup.resolve, people_lookup.card; people_lookup.schema.json). Needs the program to speak the protocol.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/PeopleLookupContributionID"},
+        "name": {"type": "string", "minLength": 1, "maxLength": 80, "description": "Short display label for this people source, shown on profile cards."},
+        "prefixes": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "uniqueItems": true,
+          "items": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$"},
+          "description": "Optional explicit source prefixes (for example github, lark) matched by persona://person/<prefix>/<id> links."
+        }
       },
       "required": ["id"]
     },
@@ -1009,12 +1032,18 @@
       },
       "required": ["id"]
     },
+    "OutboundContributionID": {
+      "type": "string",
+      "x-id": "OutboundContributionID",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
+      "description": "Identifies one outbound hook contribution within its extension."
+    },
     "OutboundItem": {
       "description": "A domain-neutral outbound hook (outbound.prepare, outbound.observe; outbound.schema.json). The hub asks the program to prepare candidate outbound text for the surfaces this item declares and to observe delivery. The hook never sends or blocks: the hub keeps the visible-write airlock and fails open when the extension is absent, times out or returns invalid output. No permission scope is added; the owner installs and enables the extension as usual.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "id": {"$ref": "#/$defs/ID"},
+        "id": {"$ref": "#/$defs/OutboundContributionID"},
         "name": {"type": "string", "minLength": 1, "maxLength": 80, "description": "Optional display name for the contribution; the extension id when absent."},
         "surfaces": {
           "type": "array",
@@ -1023,9 +1052,35 @@
           "uniqueItems": true,
           "items": {"type": "string", "enum": ["message", "document"]},
           "description": "The outbound surfaces this hook handles: message and/or document. The authoritative wire enum is OutboundSurface in outbound.schema.json."
+        },
+        "annotation_hints": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {"$ref": "#/$defs/OutboundAnnotationHint"},
+          "description": "Optional binding of this provider's stable annotation codes (the codes it returns in outbound.prepare) to the neutral card hint categories Core renders. The hint is only attached when a prepare result for a declared surface returns that code; Core never derives it from the provider response. A code omitted here carries no card suggestion. The message categories require the message surface and the document category requires the document surface."
         }
       },
       "required": ["id", "surfaces"]
+    },
+    "OutboundAnnotationHint": {
+      "description": "One provider annotation code bound to a neutral card hint category for one outbound surface. Codes are provider-owned machine identifiers; the category is Core's fixed presentation vocabulary. The hub rejects a hint whose surface mismatch with the declaring item and duplicate codes for the same surface.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9._:-]+$",
+          "description": "The annotation code this extension returns in outbound.prepare results."
+        },
+        "hint": {
+          "type": "string",
+          "enum": ["missing_decision_ask", "dialect_residual", "referenced_doc_stale"],
+          "description": "Neutral card category: missing_decision_ask and dialect_residual bind to the message surface, referenced_doc_stale to the document surface."
+        }
+      },
+      "required": ["code", "hint"]
     },
     "MemorySourceItem": {
       "description": "The extension's memory, read by the manager one entry at a time (memory.entries; memory.schema.json) so the hub decides which entries reach which scene (a conversation's standing context, a recall, a dispatched task, the Inbox's helper). Needs the program to speak the protocol; one per extension. Once declared, the hub stops delivering the extension's own text outlets (its assistant instructions, project context, Inbox context and its connectors' read tools in the assistant's conversations) directly.",
@@ -1252,6 +1307,7 @@
         "agent_tools": {"type": "array", "items": {"type": "string"}},
         "unlisted": {"type": "array", "items": {"type": "string"}},
         "confirm_always": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "local_file_args": {"type": "array", "maxItems": 4, "uniqueItems": true, "description": "Action argument names holding an absolute path on the hub machine (for example \"image\" or \"file\"). When the connector runs in the extension sandbox, the hub validates that host file and relays only it into the extension data directory, which the sandbox mounts at the same path. At most 4 flat argument names.", "items": {"type": "string", "minLength": 1, "maxLength": 48, "pattern": "^[a-z][a-z0-9_]{0,47}$"}},
         "write_policies": {"type": "array", "maxItems": 64, "description": "Promises about some write actions (docs/extensions/connectors.md \"Write policies\"): each exact action at most once. reversible: what it does can be undone, so one approval card may cover a batch of the same action on the same resource in one conversation for a short while; resource_arg: the top-level string argument naming that resource; ledger \"rulebook\": its only effect is the managed rulebook named by resource_arg, written through assistant.entries.write / withdraw, which the hub authorizes itself, so it runs without a card for a conversation among the rulebook's writers. A connector_gate rule, confirm_always and the hub's own checks still win, and an action whose name sends, pays, deletes or touches credentials is refused.", "items": {"$ref": "#/$defs/ConnectorWritePolicy"}},
         "visible_writes": {"type": "array", "maxItems": 64, "description": "Visible-write audience, format and field metadata for exact write actions of this connector (each exact action at most once).", "items": {"$ref": "#/$defs/ConnectorVisibleWrite"}},
         "handle_prefixes": {
@@ -1726,6 +1782,7 @@
         "images_in": {"type": "boolean"},
         "images_out": {"type": "boolean", "description": "It can send pictures: the hub puts an answer's pictures in channel.send's images instead of leaving them as Markdown in the text."},
         "files_in": {"type": "boolean"},
+        "files_out": {"type": "boolean", "description": "It can send files: the hub puts an answer's local files in channel.send's files instead of leaving them as text."},
         "voice_in": {"type": "boolean"},
         "format": {"type": "string", "enum": ["markdown", "plain"]},
         "max_text": {"type": "integer", "minimum": 0},
@@ -1742,7 +1799,7 @@
       "additionalProperties": false,
       "properties": {
         "id": {"$ref": "#/$defs/ID"},
-        "subscribe": {"type": "array", "minItems": 1, "items": {"type": "string", "enum": ["assistant.entries.changed", "kb.changed", "kb.forgotten", "inbox.changed", "agent.needs_you", "agent.finished", "agent.changed", "todo.changed", "todo.decision", "leader.changed", "leader.report", "placement.pending", "lark.messages"]}}
+        "subscribe": {"type": "array", "minItems": 1, "items": {"type": "string", "enum": ["assistant.entries.changed", "kb.changed", "kb.forgotten", "inbox.changed", "agent.needs_you", "agent.finished", "agent.changed", "todo.changed", "todo.decision", "leader.changed", "leader.report", "phone.tools.ready", "placement.pending", "lark.messages"]}}
       },
       "required": ["id", "subscribe"]
     },
@@ -1775,8 +1832,8 @@
       },
       "required": ["input_kind", "audience", "sources"]
     },
-    "QuickInputKind": {"type": "string", "enum": ["none", "option", "integer", "text"]},
-    "QuickAudience": {"type": "string", "enum": ["full", "answer"]},
+    "QuickInputKind": {"type": "string", "x-enum": "closed", "enum": ["none", "option", "integer", "text"]},
+    "QuickAudience": {"type": "string", "x-enum": "closed", "enum": ["full", "answer"]},
     "QuickSource": {"type": "string", "enum": ["watch", "shortcut", "notification"]},
     "ShortcutParam": {
       "description": "A value the shortcut asks for; it reaches the extension as a string (a toggle's \"true\" / \"false\").",

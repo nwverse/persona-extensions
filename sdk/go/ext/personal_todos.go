@@ -19,7 +19,17 @@ type PersonalTodo struct {
 	CreatedAt time.Time  `json:"created_at"`
 	UpdatedAt time.Time  `json:"updated_at"`
 	DoneAt    *time.Time `json:"done_at,omitempty"`
-	DueAt     *time.Time `json:"due_at,omitempty"`
+	// DoneBy names how the item was completed ("auto", "review" or the owner), and
+	// DoneReason carries the completion note. CancelledAt/CancelledReason distinguish a
+	// cancellation from a completion; ReopenedAt records the latest reopen after done.
+	DoneBy          string     `json:"done_by,omitempty"`
+	DoneReason      string     `json:"done_reason,omitempty"`
+	CancelledAt     *time.Time `json:"cancelled_at,omitempty"`
+	CancelledReason string     `json:"cancelled_reason,omitempty"`
+	ReopenedAt      *time.Time `json:"reopened_at,omitempty"`
+	// Project is the knowledge-base project slug the item was filed under.
+	Project string     `json:"project,omitempty"`
+	DueAt   *time.Time `json:"due_at,omitempty"`
 	// DueDate is the calendar day (YYYY-MM-DD) for an all-day personal item.
 	DueDate      string     `json:"due_date,omitempty"`
 	RemindAt     *time.Time `json:"remind_at,omitempty"`
@@ -32,6 +42,20 @@ type PersonalTodo struct {
 	// still deduplicate by ID / this flag.
 	ScheduleOnly bool   `json:"schedule_only,omitempty"`
 	Section      string `json:"section,omitempty"`
+	// StateRevision is the monotonic server-owned revision; send it back as
+	// expected_version when editing the item.
+	StateRevision int64 `json:"state_revision,omitempty"`
+	// DirectionID is the item's explicit direction membership; empty when none.
+	DirectionID string `json:"direction_id,omitempty"`
+	// OwnerRequested marks an item the hub verified the owner asked for.
+	OwnerRequested bool `json:"owner_requested,omitempty"`
+	// InboxItem is the Inbox row the item was made from; SplitFrom/MergedInto
+	// name related tasks; Kind is the stored to-do kind ("concern" is not a
+	// checklist item). These match the legacy /todos row.
+	InboxItem  string `json:"inbox_item,omitempty"`
+	SplitFrom  string `json:"split_from,omitempty"`
+	MergedInto string `json:"merged_into,omitempty"`
+	Kind       string `json:"kind,omitempty"`
 	// Checklist and nested collections stay raw: the shared list callers merge
 	// flat rows and do not model checklist steps or handoffs.
 	Checklist        json.RawMessage `json:"checklist,omitempty"`

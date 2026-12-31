@@ -150,12 +150,13 @@ func ownerRowFromPersonal(item PersonalTodo) OwnerLedgerRow {
 		Domain:       OwnerLedgerDomainPersonal,
 		Title:        item.Title,
 		Notes:        item.Notes,
+		Project:      item.Project,
 		Section:      item.Section,
 		Priority:     item.Priority,
 		CreatedAt:    item.CreatedAt,
 		UpdatedAt:    item.UpdatedAt,
 		DoneAt:       item.DoneAt,
-		CancelledAt:  nil,
+		CancelledAt:  item.CancelledAt,
 		DueAt:        item.DueAt,
 		AskPending:   isAskOwnerID(item.ID),
 		ScheduleOnly: item.ScheduleOnly,
@@ -175,8 +176,14 @@ func mergePersonalIntoOwnerRow(row OwnerLedgerRow, item PersonalTodo) OwnerLedge
 	if row.Priority == "" {
 		row.Priority = item.Priority
 	}
+	if row.Project == "" {
+		row.Project = item.Project
+	}
 	if row.DoneAt == nil {
 		row.DoneAt = item.DoneAt
+	}
+	if row.CancelledAt == nil {
+		row.CancelledAt = item.CancelledAt
 	}
 	if row.DueAt == nil {
 		row.DueAt = item.DueAt

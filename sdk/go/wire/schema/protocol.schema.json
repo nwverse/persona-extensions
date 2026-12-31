@@ -583,12 +583,16 @@
       }
     },
     "QuickMode": {"type": "string", "enum": ["snapshot", "prepare", "execute", "receipt"]},
+    "QuickOptionID": {"type": "string", "x-id": "QuickOptionID", "pattern": "^[A-Za-z0-9._:-]{1,64}$", "description": "Stable identifier for one selectable quick-action option."},
+    "QuickDeviceID": {"type": "string", "x-id": "QuickDeviceID", "minLength": 1, "maxLength": 128, "description": "Authenticated device identity filled by the manager for a quick action."},
+    "QuickMetricID": {"type": "string", "x-id": "QuickMetricID", "pattern": "^[a-z][a-z0-9_]{0,31}$", "description": "Stable identifier for one quick-action snapshot metric."},
+    "QuickReceiptID": {"type": "string", "x-id": "QuickReceiptID", "minLength": 1, "maxLength": 128, "description": "Durable receipt identifier for a quick-action operation."},
     "QuickInput": {
       "description": "Exactly one value, matching the declaration's input_kind: option_id for `option`, integer for `integer`, text for `text`; none sends no input.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "option_id": {"type": "string", "pattern": "^[A-Za-z0-9._:-]{1,64}$"},
+        "option_id": {"$ref": "#/$defs/QuickOptionID"},
         "integer": {"type": "integer", "x-go-type": "int64", "x-go-pointer": true},
         "text": {"type": "string", "maxLength": 8192}
       }
@@ -599,7 +603,7 @@
       "additionalProperties": false,
       "required": ["device_id", "role", "source", "installation", "owner"],
       "properties": {
-        "device_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "device_id": {"$ref": "#/$defs/QuickDeviceID"},
         "role": {"$ref": "manifest.schema.json#/$defs/QuickAudience"},
         "source": {"$ref": "manifest.schema.json#/$defs/QuickSource"},
         "installation": {"type": "string", "minLength": 1, "maxLength": 128, "description": "Opaque current extension installation generation resolved by the manager; a reinstall changes it."},
@@ -625,7 +629,7 @@
       "additionalProperties": false,
       "required": ["id", "value", "scale", "unit"],
       "properties": {
-        "id": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$"},
+        "id": {"$ref": "#/$defs/QuickMetricID"},
         "value": {"type": "integer", "x-go-type": "int64"},
         "scale": {"type": "integer", "minimum": 0, "maximum": 8},
         "goal": {"type": "integer", "x-go-type": "int64", "x-go-pointer": true},
@@ -637,7 +641,7 @@
       "additionalProperties": false,
       "required": ["id", "label"],
       "properties": {
-        "id": {"type": "string", "pattern": "^[A-Za-z0-9._:-]{1,64}$"},
+        "id": {"$ref": "#/$defs/QuickOptionID"},
         "label": {"type": "string", "minLength": 1, "maxLength": 40}
       }
     },
@@ -658,14 +662,14 @@
       "required": ["operation_id", "receipt_id", "status", "duplicate", "confirmed_at"],
       "properties": {
         "operation_id": {"$ref": "#/$defs/QuickOperationID"},
-        "receipt_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "receipt_id": {"$ref": "#/$defs/QuickReceiptID"},
         "status": {"$ref": "#/$defs/QuickReceiptStatus"},
         "duplicate": {"type": "boolean"},
         "confirmed_at": {"type": "string", "format": "date-time"},
         "message": {"type": "string", "maxLength": 200}
       }
     },
-    "QuickReceiptStatus": {"type": "string", "enum": ["received", "committed", "delivered", "executed"]},
+    "QuickReceiptStatus": {"type": "string", "x-enum": "closed", "enum": ["received", "committed", "delivered", "executed"]},
     "QuickResult": {
       "description": "Exactly the field for the requested mode: snapshot for snapshot, ticket for prepare, receipt for execute/receipt.",
       "type": "object",

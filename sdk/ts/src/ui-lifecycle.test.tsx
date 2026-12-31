@@ -324,4 +324,19 @@ describe("bounded hook and render lifecycle", () => {
     work.resolve(); await settle(); expect(calls).toBe(1); expect(stops).toBe(1);
     expect(session.takeErrors().map(error => (error as Error).message)).toEqual(["interval failed"]); session.dispose(); expect(stops).toBe(2);
   });
+
+  test("rejects nested callbacks inside action options and non-string saved action values", () => {
+    const rogue = callback(() => {});
+    for (const badOptions of [
+      { confirm: rogue },
+      { values: { nested: rogue } },
+      { push: { ui: rogue } },
+      { values: { count: 42 } },
+    ]) {
+      expect(() => mount(
+        <View key="root"><Section key="main"><Button key="press" title="fixture" action={callback(() => {}, badOptions as never)} /></Section></View>,
+        allow,
+      )).toThrow("invalid callback action options");
+    }
+  });
 });

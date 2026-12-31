@@ -14,10 +14,24 @@
       "enum": ["message", "document"],
       "description": "The kind of outbound content a prepare call describes: conversational/addressed text (message) or a document body/edit (document)."
     },
+    "OutboundSlotID": {
+      "type": "string",
+      "x-id": "OutboundSlotID",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "The stable slot identifier as the hub knows it."
+    },
     "OutboundSlotKind": {
       "type": "string",
+      "x-enum": "closed",
       "enum": ["entity_ref", "mention", "link"],
       "description": "The neutral structural category of one placeholder slot."
+    },
+    "OutboundObserveKind": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["sent", "doc_write"],
+      "description": "sent: a message was delivered; doc_write: a document was written."
     },
     "OutboundSeverity": {
       "type": "string",
@@ -29,7 +43,7 @@
       "additionalProperties": false,
       "description": "Metadata about one placeholder slot in text. It carries only the slot identity, structural kind and a short display label, never the raw referenced value, mention target, URL or other sensitive payload.",
       "properties": {
-        "id": {"type": "string", "minLength": 1, "maxLength": 128, "description": "The stable slot identifier as the hub knows it."},
+        "id": {"$ref": "#/$defs/OutboundSlotID"},
         "kind": {"$ref": "#/$defs/OutboundSlotKind"},
         "label": {"type": "string", "maxLength": 256, "description": "A short, non-sensitive display label for the slot."}
       },
@@ -84,7 +98,7 @@
       "description": "A best-effort delivery observation. It carries only non-sensitive, non-reversible metadata; the provider must not use it to send anything.",
       "properties": {
         "surface": {"$ref": "#/$defs/OutboundSurface"},
-        "kind": {"type": "string", "enum": ["sent", "doc_write"], "description": "sent: a message was delivered; doc_write: a document was written."},
+        "kind": {"$ref": "#/$defs/OutboundObserveKind"},
         "channel": {"type": "string", "maxLength": 64, "description": "The neutral transport category."},
         "account_hash": {"type": "string", "maxLength": 128, "description": "A non-reversible hash of the sending account, never the account itself."},
         "doc_ref": {"type": "string", "maxLength": 512, "description": "An opaque document reference when kind is doc_write."},

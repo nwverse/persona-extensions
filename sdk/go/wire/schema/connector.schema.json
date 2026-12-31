@@ -429,6 +429,7 @@
         "agent_tools": {"type": "array", "items": {"type": "string"}},
         "unlisted": {"type": "array", "items": {"type": "string"}},
         "confirm_always": {"type": "array", "items": {"type": "string"}},
+        "local_file_args": {"type": "array", "maxItems": 4, "uniqueItems": true, "description": "Action argument names holding an absolute path on the hub machine (for example \"image\" or \"file\"). When the connector runs in the extension sandbox, the hub validates that host file and relays only it into the extension data directory, which the sandbox mounts at the same path. At most 4 flat argument names.", "items": {"type": "string", "minLength": 1, "maxLength": 48, "pattern": "^[a-z][a-z0-9_]{0,47}$"}},
         "write_policies": {"type": "array", "maxItems": 64, "description": "Promises about some write actions (docs/extensions/connectors.md \"Write policies\"): each exact action at most once. reversible: what it does can be undone, so one approval card may cover a batch of the same action on the same resource in one conversation for a short while; resource_arg: the top-level string argument naming that resource; ledger \"rulebook\": its only effect is the managed rulebook named by resource_arg, written through assistant.entries.write / withdraw, which the hub authorizes itself, so it runs without a card for a conversation among the rulebook's writers. A connector_gate rule, confirm_always and the hub's own checks still win, and an action whose name sends, pays, deletes or touches credentials is refused.", "items": {"$ref": "manifest.schema.json#/$defs/ConnectorWritePolicy"}},
         "visible_writes": {"type": "array", "maxItems": 64, "description": "Visible-write audience, format and field metadata for exact write actions of this connector (each exact action at most once).", "items": {"$ref": "manifest.schema.json#/$defs/ConnectorVisibleWrite"}},
         "handle_prefixes": {
@@ -505,6 +506,11 @@
       "type": "string",
       "x-id": "SyncSubject"
     },
+    "SyncLivelock": {
+      "description": "Whether the stage is making no net forward progress (livelock); absent when not reported.",
+      "type": "boolean",
+      "x-tristate": "SyncLivelock"
+    },
     "SyncHealth": {
       "description": "Latest synchronization outcome for one stage of a source or one of its accounts or bindings.",
       "type": "object",
@@ -512,7 +518,7 @@
         "channel": {"type": "string", "description": "Stable channel slug without account information.", "pattern": "^[a-z0-9_-]{1,64}$"},
         "coverage_14d": {"type": "number", "minimum": 0, "maximum": 1, "x-go-pointer": true, "description": "Fraction covered over the last fourteen days."},
         "pending": {"type": "integer", "minimum": 0, "x-go-pointer": true},
-        "livelock": {"type": "boolean", "x-go-pointer": true},
+        "livelock": {"$ref": "#/$defs/SyncLivelock"},
         "subject": {"$ref": "#/$defs/SyncSubject"},
         "stage": {"$ref": "#/$defs/SyncStage"},
         "state": {"$ref": "#/$defs/SyncState"},
@@ -609,7 +615,8 @@
       "properties": {
         "name": {"type": "string"},
         "visible": {"type": "string"},
-        "format": {"type": "string", "description": "\"markdown\": the card draws the text as Markdown, strictly (a link shows its address, a picture never loads). Empty or any other value: the text as written."}
+        "format": {"type": "string", "description": "\"markdown\": the card draws the text as Markdown, strictly (a link shows its address, a picture never loads). Empty or any other value: the text as written."},
+        "preview": {"$ref": "#/$defs/ApprovalMessagePreview", "description": "Optional canonical outbound message preview for the approval card."}
       }
     },
     "ConnectorDescribeResult": {
@@ -618,9 +625,47 @@
       "properties": {
         "action": {"$ref": "#/$defs/ConnectorAction"},
         "summary": {"type": "string"},
+        "preview": {"$ref": "#/$defs/ApprovalMessagePreview", "description": "Optional canonical outbound message preview for the approval card."},
         "auto_confirm": {"$ref": "#/$defs/ConnectorAutoConfirm", "description": "Optional short-lived single-use credential returned only when approval_protocol was negotiated and the extension's own guard checks passed. Ignored unless the hub also authorizes guarded auto-confirm for this call."}
       },
       "required": ["action", "summary"]
+    },
+    "ApprovalMessagePreview": {
+      "description": "Canonical preview of the message an outward write sends; all fields are optional and an older hub ignores them.",
+      "type": "object",
+      "properties": {
+        "channel": {"type": "string"},
+        "operation": {"type": "string"},
+        "target_name": {"type": "string", "description": "Resolved chat, group or DM name when available."},
+        "target_id": {"type": "string", "x-id": "ApprovalMessageTargetID"},
+        "target_kind": {"$ref": "#/$defs/ApprovalMessageTargetKind"},
+        "subject": {"type": "string"},
+        "reply_to": {"type": "string"},
+        "reply_preview": {"type": "string"},
+        "mentions": {"type": "array", "items": {"type": "string"}},
+        "attachments": {"type": "array", "items": {"type": "string"}, "description": "Attachment names when present."},
+        "sender_key": {"type": "string"},
+        "sender_label": {"type": "string"},
+        "sender_identity": {"type": "string"},
+        "body_format": {"type": "string"},
+        "body": {"type": "string", "description": "Message body preserving newlines."},
+        "body_sha256": {"type": "string"},
+        "editable": {"type": "boolean"},
+        "truncated": {"type": "boolean", "description": "True only if body exceeded the transport cap."},
+        "truncation_reason": {"type": "string"},
+        "original_runes": {"type": "integer"}
+      }
+    },
+    "ApprovalMessageTargetID": {
+      "type": "string",
+      "x-id": "ApprovalMessageTargetID",
+      "description": "The chat an outward approval message goes to: a conversation_id or a receive_id."
+    },
+    "ApprovalMessageTargetKind": {
+      "description": "What kind of chat an outward approval message goes to. Empty or unrecognized values decode as unknown and never reject the whole preview.",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["group", "dm", "topic"]
     },
     "ConnectorDoParams": {
       "description": "actions.do, only once the hub's gate let the write through: the very args of the card, and the hub's id for this run (the same if it is ever sent again: the program runs it once).",
@@ -986,6 +1031,7 @@
         "content_coverage_reason": {"type": "string", "maxLength": 120, "description": "Short machine code explaining partial or opaque content extraction."},
         "at": {"type": "string", "format": "date-time"},
         "last": {"type": "string", "description": "Marks the newest move: a different last adds to the open item."},
+        "last_is_position": {"type": "boolean", "description": "True only when last is a strictly increasing decimal position within this thread, including values from previous connector versions. Omit for unordered or mixed cursors."},
         "legacy_last": {"type": "string", "description": "The previous connector program's cursor for this activity. An open item still holding it can take last without counting a move."},
         "url": {"type": "string"},
         "thread_state": {"type": "string", "description": "The observed lifecycle of a GitHub pull request: open, closed or merged."},
@@ -1384,6 +1430,7 @@
         "sender_name": {"type": "string"},
         "sender_type": {"$ref": "#/$defs/ConnectorArchiveSenderType", "description": "Sender class as the source reports it: \"user\" is a person, \"bot\" is a bot/app account and \"agent\" is an AI agent. Omit it or send an empty string when the source does not report the class; the hub treats an unreported class as a human sender (fail open). The knowledge base mentions rule can ignore bot/agent senders (selection rule ignore_bot_senders)."},
         "mine": {"type": "boolean"},
+        "author_type": {"$ref": "#/$defs/ConnectorArchiveAuthorType", "description": "Verified author class reported by the archive source (for example GitHub): \"human\", \"bot\", \"app\", or \"agent_on_behalf\". \"human\" identifies a human account, not necessarily the owner (in shared threads, issues, or PRs it may be another person). Omit when not known for certain; never default to \"human\". \"agent_on_behalf\" is reserved for the platform's own sent-as-user ledger."},
         "mentioned": {"type": "boolean", "description": "The owner is mentioned by name in it (an @-mention of the owner, or the owner's display names): the program decides, on archive.changes batches and history pages alike. An @all alone is mentioned_all."},
         "mentioned_all": {"type": "boolean", "description": "It mentions everyone in the chat (an @all / @everyone). Reported apart from mentioned: whether it counts as a mention is the knowledge base's selection (include_all)."},
         "type": {"type": "string", "description": "TEXT, POST, IMAGE, FILE, CARD, SYSTEM…"},
@@ -1427,6 +1474,12 @@
       "type": "string",
       "x-enum": "closed",
       "enum": ["user", "bot", "agent"]
+    },
+    "ConnectorArchiveAuthorType": {
+      "description": "Verified author class of an archived comment, review, or message: \"human\", \"bot\", \"app\", or \"agent_on_behalf\". \"human\" identifies a human account, not necessarily the owner (in shared threads, issues, or PRs it may be another person). Omitted when unknown.",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["human", "bot", "app", "agent_on_behalf"]
     },
     "ConnectorHistoryChats": {
       "description": "history.chats: the conversations the connector can import the history of. Read-only.",
@@ -1562,7 +1615,7 @@
         "canonical_key": {"type": "string", "description": "The content's identity across sources (feishu_doc:<obj_token>): items from two sources with the same key are kept once, with both in sources."},
         "aliases": {"type": "array", "items": {"type": "string"}, "description": "Other ids other sources store the same content under (a wiki node token)."},
         "revision": {"type": "integer", "description": "Only grows: an item handed over with a lower revision than the stored one does not replace it."},
-        "body_state": {"type": "string", "enum": ["complete", "pending_sync", "truncated", "denied_permission", "restricted_l4", "unsupported_type", "no_minutes", "not_found", "too_large"]},
+        "body_state": {"$ref": "#/$defs/ConnectorKBBodyState"},
         "body_bytes": {"type": "integer", "minimum": 0},
         "body_fetched_at": {"type": "string", "format": "date-time"},
         "body_source_updated_at": {"type": "string", "format": "date-time"},
@@ -1585,6 +1638,12 @@
         "excluded": {"type": "object", "additionalProperties": {"type": "array", "items": {"type": "string"}}, "description": "The store's: the links the user removed, by list. A connector's is ignored."}
       },
       "required": ["kind", "id", "title"]
+    },
+    "ConnectorKBBodyState": {
+      "description": "Completeness state of a knowledge-base item's body.",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["complete", "pending_sync", "truncated", "denied_permission", "restricted_l4", "unsupported_type", "no_minutes", "not_found", "too_large"]
     },
     "ConnectorKBSourceRef": {
       "description": "One place a knowledge-base item was read from.",
@@ -1633,7 +1692,8 @@
       "type": "object",
       "properties": {
         "contribution": {"type": "string"},
-        "url": {"type": "string"}
+        "url": {"type": "string"},
+        "account": {"type": "string", "description": "Optional account binding resolved from the stored item's independent sources; omitted for accountless connectors."}
       },
       "required": ["contribution", "url"]
     },
@@ -1700,6 +1760,11 @@
       },
       "required": ["contribution"]
     },
+    "ConnectorPromptState": {
+      "description": "Opaque OAuth state generated by a connector.",
+      "type": "string",
+      "x-text": "ConnectorPromptState"
+    },
     "ConnectorPrompt": {
       "description": "Where a sign-in stands: the next step to fill in, a code or QR code to wait on, or done. error is what was wrong with the values just given (the same step again).",
       "type": "object",
@@ -1707,7 +1772,7 @@
         "step": {"type": "string"},
         "fields": {"type": "array", "items": {"$ref": "#/$defs/ConnectorField"}},
         "kind": {"type": "string", "description": "ConnectorPromptKind, or empty for fields. oauth2 opens url in a browser and polls this step; link carries the fixed redirect URI."},
-        "state": {"type": "string", "description": "Opaque OAuth state generated by the connector."},
+        "state": {"type": "string", "x-text": "ConnectorPromptState", "description": "Opaque OAuth state generated by the connector."},
         "expires_at": {"type": "string", "format": "date-time"},
         "url": {"type": "string"},
         "user_code": {"type": "string"},
@@ -1905,14 +1970,28 @@
       "required": ["contribution", "items"]
     },
     "ConnectorItemsPut": {
-      "description": "connector.items.put's durable acknowledgment: counts of the single ingestion core for this batch. written is newly stored, updated is an existing item changed and rewritten, skipped is an item not written (idempotent unchanged, a selection or ownership gate, a stale revision or an expired document).",
+      "description": "connector.items.put's durable acknowledgment: counts of the single ingestion core for this batch. written is newly stored, updated is an existing item changed and rewritten, skipped is an item not written (idempotent unchanged, a selection or ownership gate, a stale revision, an expired document or a permanent source conflict). conflicts and rejected contain the same per-entry permanent refusals; both are omitted when there are none. Valid entries in the batch still commit.",
       "type": "object",
       "properties": {
         "written": {"type": "integer", "minimum": 0},
         "updated": {"type": "integer", "minimum": 0},
-        "skipped": {"type": "integer", "minimum": 0}
+        "skipped": {"type": "integer", "minimum": 0},
+        "conflicts": {"type": "array", "description": "Permanent per-entry source or account conflicts, in request batch order.", "items": {"$ref": "#/$defs/ConnectorItemConflict"}},
+        "rejected": {"type": "array", "description": "The same rejected entries as conflicts, for connectors that read either field name.", "items": {"$ref": "#/$defs/ConnectorItemConflict"}}
       },
       "required": ["written", "updated", "skipped"]
+    },
+    "ConnectorItemConflict": {
+      "description": "One connector.items.put entry refused before any source, alias, signal or body merge.",
+      "type": "object",
+      "properties": {
+        "index": {"type": "integer", "minimum": 0, "description": "Zero-based index in the request items array."},
+        "key": {"type": "string", "description": "The incoming canonical key, or the item id when it has no canonical key."},
+        "code": {"type": "string", "description": "source_conflict for a cross-channel target, or account_conflict for an account mismatch or an attempted claim of an unscoped legacy shell."},
+        "reason": {"type": "string", "description": "cross_source_denied, account_mismatch or self_origin_cannot_claim_unscoped_shell."},
+        "permanent": {"type": "boolean", "description": "Always true; the same entry must not be retried unchanged."}
+      },
+      "required": ["index", "key", "code", "reason", "permanent"]
     },
     "ConnectorPostsCommentsParams": {
       "description": "connector.posts.comments: replace one of its archived posts' comments, read when it had comment_count.",

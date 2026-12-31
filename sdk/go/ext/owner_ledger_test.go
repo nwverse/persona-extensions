@@ -2,6 +2,7 @@ package ext
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -84,6 +85,70 @@ func TestMergeOwnerLedgerTaskLifecycleWins(t *testing.T) {
 	}
 	if row.DirectionID != "d1" || row.DirectionName != "Dir" {
 		t.Errorf("direction must come from task: %+v", row)
+	}
+}
+
+func TestOwnerRowFromPersonalKeepsProjectAndCancellation(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	item := PersonalTodo{
+		ID: "p1", Title: "Canceled milk", Project: "weather", DoneAt: &now,
+		CancelledAt: &now, CancelledReason: "no longer needed", DoneBy: "review",
+		DoneReason: "no longer needed", ReopenedAt: &now,
+	}
+	row := ownerRowFromPersonal(item)
+	if row.Domain != OwnerLedgerDomainPersonal {
+		t.Fatalf("domain = %q", row.Domain)
+	}
+	if row.Project != "weather" {
+		t.Errorf("project = %q, want weather", row.Project)
+	}
+	if row.CancelledAt == nil || !row.CancelledAt.Equal(now) {
+		t.Errorf("cancelled_at = %v, want %v", row.CancelledAt, now)
+	}
+}
+
+func TestMergePersonalFillsMissingProjectAndCancellation(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	rows := MergeOwnerLedger(
+		[]TaskSummary{{ID: "shared_1", Title: "Task"}},
+		[]PersonalTodo{{ID: "shared_1", Project: "weather", CancelledAt: &now}},
+	)
+	if len(rows) != 1 {
+		t.Fatalf("want one row, got %d", len(rows))
+	}
+	row := rows[0]
+	if row.Project != "weather" {
+		t.Errorf("project = %q, want weather", row.Project)
+	}
+	if row.CancelledAt == nil || !row.CancelledAt.Equal(now) {
+		t.Errorf("cancelled_at = %v, want %v", row.CancelledAt, now)
+	}
+
+	// The task side stays authoritative when it already carries the value.
+	taskCanceled := now.Add(time.Hour)
+	rows = MergeOwnerLedger(
+		[]TaskSummary{{ID: "shared_2", Title: "Task", Project: "core", CancelledAt: taskCanceled}},
+		[]PersonalTodo{{ID: "shared_2", Project: "weather", CancelledAt: &now}},
+	)
+	if rows[0].Project != "core" || rows[0].CancelledAt == nil || !rows[0].CancelledAt.Equal(taskCanceled) {
+		t.Fatalf("task lifecycle must win: %+v", rows[0])
+	}
+}
+
+// TestPersonalTodoOldServerOmitsOutcomeFields: a hub that does not project the new
+// fields decodes them as absent, and the ledger keeps the old behavior (no cancellation).
+func TestPersonalTodoOldServerOmitsOutcomeFields(t *testing.T) {
+	raw := []byte(`{"id":"old","title":"Milk","created_at":"2026-12-20T10:00:00Z","updated_at":"2026-12-20T10:00:00Z","done_at":"2026-12-20T11:00:00Z"}`)
+	var item PersonalTodo
+	if err := json.Unmarshal(raw, &item); err != nil {
+		t.Fatal(err)
+	}
+	if item.Project != "" || item.CancelledAt != nil || item.DoneBy != "" || item.ReopenedAt != nil {
+		t.Fatalf("new fields must stay zero when omitted: %+v", item)
+	}
+	row := ownerRowFromPersonal(item)
+	if row.CancelledAt != nil {
+		t.Fatalf("old server must not invent cancellation: %+v", row)
 	}
 }
 
